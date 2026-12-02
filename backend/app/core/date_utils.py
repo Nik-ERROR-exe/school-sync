@@ -6,8 +6,10 @@ frontend contract stays unchanged. `start_time` is stored as a native `time` col
 and exposed as an "HH:MM" string.
 """
 
-from datetime import time as dtime
+from datetime import datetime, time as dtime
 from typing import Optional
+
+from app.config import settings
 
 DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 DAY_TO_INT = {name: idx for idx, name in enumerate(DAY_NAMES, start=1)}
@@ -81,3 +83,13 @@ def format_time(value: Optional["str | dtime"]) -> Optional[str]:
                 return value
         return value
     return value.strftime("%H:%M")
+
+
+def get_current_academic_year(term_start_str: Optional[str] = None) -> str:
+    """Return academic year label like '2026-27' from settings.ACADEMIC_TERM_START."""
+    raw = term_start_str if term_start_str is not None else settings.ACADEMIC_TERM_START
+    try:
+        term_start = datetime.strptime(raw, "%Y-%m-%d")
+        return f"{term_start.year}-{(term_start.year + 1) % 100:02d}"
+    except (ValueError, AttributeError, TypeError):
+        return ""

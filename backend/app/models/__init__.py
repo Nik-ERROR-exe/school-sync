@@ -12,6 +12,15 @@ from app.models.teacher_class_subject import TeacherClassSubject
 from app.models.timetable_settings import TimetableSettings
 from app.models.subject_exam_component import SubjectExamComponent
 from app.models.result_component import ResultComponent
+from app.models.result_scheme import (
+    GradingScale,
+    GradeBand,
+    ResultScheme,
+    SchemeExam,
+    SchemeExamSource,
+    SchemeSubject,
+    SchemeComponent,
+)
 
 __all__ = [
     "Teacher",
@@ -29,5 +38,12 @@ __all__ = [
     "TimetableSettings",
     "SubjectExamComponent",
     "ResultComponent",
+    "GradingScale",
+    "GradeBand",
+    "ResultScheme",
+    "SchemeExam",
+    "SchemeExamSource",
+    "SchemeSubject",
+    "SchemeComponent",
 ]
 

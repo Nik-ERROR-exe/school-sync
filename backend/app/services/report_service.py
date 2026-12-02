@@ -10,7 +10,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from app.models.result import Result
-from app.config import settings
+from app.core.date_utils import get_current_academic_year
 
 def generate_results_pdf(results: List[Result], school_name: str = "SchoolSync Academy") -> BytesIO:
     """
@@ -130,11 +130,7 @@ def generate_results_excel(payload: dict) -> BytesIO:
     subjects = payload.get("subjects") or []
     students = payload.get("students") or []
 
-    try:
-        term_start = datetime.strptime(settings.ACADEMIC_TERM_START, "%Y-%m-%d")
-        academic_year = f"{term_start.year}-{(term_start.year + 1) % 100:02d}"
-    except (ValueError, AttributeError, TypeError):
-        academic_year = ""
+    academic_year = get_current_academic_year()
 
     wb = Workbook()
     ws = wb.active
