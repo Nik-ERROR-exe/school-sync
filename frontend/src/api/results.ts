@@ -43,9 +43,16 @@ export interface StudentResultResponse {
   student_id: number;
   roll_no: string;
   name: string;
+  total_obtained: number | null;
+  total_max: number;
+  percentage: number | null;
+  grade: string | null;
+  result_status: 'PASS' | 'FAIL' | 'INCOMPLETE';
+  rank: number | null;
   subjects: {
     subject_id: number;
     subject_name: string;
+    components: { component_code: string; marks_obtained: number | null }[];
     marks_obtained: number | null;
     total_marks: number | null;
     percentage: number | null;

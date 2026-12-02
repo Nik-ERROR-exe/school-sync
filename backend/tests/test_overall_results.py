@@ -1,3 +1,4 @@
+from decimal import Decimal
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,50 +10,34 @@ from app.models.subject_exam_component import SubjectExamComponent
 from app.models.teacher import Teacher
 from app.schemas.result import ResultCreateWithComponents
 from app.schemas.result_component import ResultComponentEntry
+from app.services.result_engine import lookup_grade
 from app.services.result_service import (
-    get_grading_scale_group,
-    calculate_overall_grade,
     calculate_class_overall_results,
     create_result_batch_with_components,
 )
 
 
-def test_grading_scale_group_detection():
-    assert get_grading_scale_group("1 A") == "STD_1_8"
-    assert get_grading_scale_group("2 B") == "STD_1_8"
-    assert get_grading_scale_group("Std 5 A") == "STD_1_8"
-    assert get_grading_scale_group("8 C") == "STD_1_8"
-    assert get_grading_scale_group("9 A") == "STD_9_10"
-    assert get_grading_scale_group("10 B 2026-27") == "STD_9_10"
-    assert get_grading_scale_group("Std 10 C") == "STD_9_10"
-
-
+# Note: get_grading_scale_group and calculate_overall_grade were removed from
+# result_service.py when all grading logic was consolidated into the pure
+# result_engine package (lookup_grade). These boundary tests now exercise
+# lookup_grade directly.
 def test_unified_grading_scale_boundaries():
     # Unified 7-tier scale applied to every class
-    assert calculate_overall_grade(100.0, "STD_1_8") == "A1"
-    assert calculate_overall_grade(91.0, "STD_1_8") == "A1"
-    assert calculate_overall_grade(90.99, "STD_1_8") == "A2"
-    assert calculate_overall_grade(81.0, "STD_1_8") == "A2"
-    assert calculate_overall_grade(80.99, "STD_1_8") == "B1"
-    assert calculate_overall_grade(71.0, "STD_1_8") == "B1"
-    assert calculate_overall_grade(70.99, "STD_1_8") == "B2"
-    assert calculate_overall_grade(61.0, "STD_1_8") == "B2"
-    assert calculate_overall_grade(60.99, "STD_1_8") == "C1"
-    assert calculate_overall_grade(51.0, "STD_1_8") == "C1"
-    assert calculate_overall_grade(50.99, "STD_1_8") == "C2"
-    assert calculate_overall_grade(41.0, "STD_1_8") == "C2"
-    assert calculate_overall_grade(40.99, "STD_1_8") == "D"
-    assert calculate_overall_grade(40.0, "STD_1_8") == "D"
-    assert calculate_overall_grade(0.0, "STD_1_8") == "D"
-
-    # Same scale for the STD_9_10 group (scale_group is now ignored)
-    assert calculate_overall_grade(91.0, "STD_9_10") == "A1"
-    assert calculate_overall_grade(85.0, "STD_9_10") == "A2"
-    assert calculate_overall_grade(75.0, "STD_9_10") == "B1"
-    assert calculate_overall_grade(65.0, "STD_9_10") == "B2"
-    assert calculate_overall_grade(55.0, "STD_9_10") == "C1"
-    assert calculate_overall_grade(45.0, "STD_9_10") == "C2"
-    assert calculate_overall_grade(20.0, "STD_9_10") == "D"
+    assert lookup_grade(Decimal("100.0")) == "A1"
+    assert lookup_grade(Decimal("91.0")) == "A1"
+    assert lookup_grade(Decimal("90.99")) == "A2"
+    assert lookup_grade(Decimal("81.0")) == "A2"
+    assert lookup_grade(Decimal("80.99")) == "B1"
+    assert lookup_grade(Decimal("71.0")) == "B1"
+    assert lookup_grade(Decimal("70.99")) == "B2"
+    assert lookup_grade(Decimal("61.0")) == "B2"
+    assert lookup_grade(Decimal("60.99")) == "C1"
+    assert lookup_grade(Decimal("51.0")) == "C1"
+    assert lookup_grade(Decimal("50.99")) == "C2"
+    assert lookup_grade(Decimal("41.0")) == "C2"
+    assert lookup_grade(Decimal("40.99")) == "D"
+    assert lookup_grade(Decimal("40.0")) == "D"
+    assert lookup_grade(Decimal("0.0")) == "D"
 
 
 @pytest.mark.asyncio

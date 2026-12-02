@@ -11,7 +11,6 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from app.models.result import Result
 from app.config import settings
-from app.services.result_service import calculate_overall_grade, get_grading_scale_group
 
 def generate_results_pdf(results: List[Result], school_name: str = "SchoolSync Academy") -> BytesIO:
     """

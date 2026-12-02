@@ -57,6 +57,12 @@ interface StudentResult {
   student_id: number;
   roll_no: string;
   name: string;
+  total_obtained: number | null;
+  total_max: number;
+  percentage: number | null;
+  grade: string | null;
+  result_status: 'PASS' | 'FAIL' | 'INCOMPLETE';
+  rank: number | null;
   subjects: StudentSubjectData[];
 }
 
@@ -390,18 +396,8 @@ const DownloadExcelButton: React.FC<DownloadButtonProps> = ({
 };
 
 /* ─────────────────────────────────────────────────────────────────────────
-   GRADE HELPERS — unified scale
+   DISPLAY BADGE HELPERS (no grade/pass/fail calculation)
    ───────────────────────────────────────────────────────────────────────── */
-const calculateGrade = (percentage: number): string => {
-  if (percentage >= 91) return 'A1';
-  if (percentage >= 81) return 'A2';
-  if (percentage >= 71) return 'B1';
-  if (percentage >= 61) return 'B2';
-  if (percentage >= 51) return 'C1';
-  if (percentage >= 41) return 'C2';
-  return 'D';
-};
-
 const getGradeBadgeStyle = (grade: string): string => {
   switch (grade) {
     case 'A1':
@@ -420,28 +416,14 @@ const getGradeBadgeStyle = (grade: string): string => {
   }
 };
 
-const computeResultStatus = (
-  studentId: number,
-  subjects: { id: number; components: { component_code: string; max_marks: number }[] }[],
-  marks: Record<string, string>
-): 'P' | 'F' => {
-  let anyConfigured = false;
-  for (const subj of subjects) {
-    if (subj.components.length === 0) continue;
-    anyConfigured = true;
-    let maxTotal = 0;
-    let subtotal = 0;
-    for (const c of subj.components) {
-      maxTotal += c.max_marks;
-      const key = `${studentId}_${subj.id}_${c.component_code}`;
-      const raw = marks[key];
-      if (raw === undefined || raw === '') continue;
-      const n = parseFloat(raw);
-      if (!isNaN(n)) subtotal += n;
-    }
-    if (maxTotal > 0 && subtotal < 0.35 * maxTotal) return 'F';
+const getResultStatusBadgeStyle = (status: string): string => {
+  if (status === 'PASS') {
+    return 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60';
   }
-  return anyConfigured ? 'P' : 'F';
+  if (status === 'FAIL') {
+    return 'bg-red-100 text-red-800 border-red-200 dark:bg-red-950/70 dark:text-red-300 dark:border-red-900/60';
+  }
+  return 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60';
 };
 
 /* ─────────────────────────────────────────────────────────────────────────
@@ -486,6 +468,41 @@ const Results: React.FC = () => {
     fetchExamTypes();
   }, []);
 
+  const reloadResults = async () => {
+    if (!selectedClass || !selectedExam) return;
+    const response = await api.get(
+      `/admin/results/class/${selectedClass}/exam/${selectedExam}`
+    );
+    const data = response.data || {};
+    const studentList: StudentResult[] = data.students || [];
+    const subjectList: SubjectConfig[] = data.subjects || [];
+
+    setStudents(studentList);
+    setSubjects(subjectList);
+
+    const newMarks: Record<string, string> = {};
+    const newResultIds: Record<string, number | null> = {};
+
+    for (const student of studentList) {
+      for (const subj of student.subjects || []) {
+        const rKey = `${student.student_id}_${subj.subject_id}`;
+        newResultIds[rKey] = subj.result_id ?? null;
+
+        const comps = subj.components || [];
+        for (const comp of comps) {
+          if (comp.marks_obtained !== null && comp.marks_obtained !== undefined) {
+            newMarks[`${student.student_id}_${subj.subject_id}_${comp.component_code}`] = String(
+              comp.marks_obtained
+            );
+          }
+        }
+      }
+    }
+
+    setMarks(newMarks);
+    setResultIds(newResultIds);
+  };
+
   // Load results when class and exam are selected
   useEffect(() => {
     if (!selectedClass || !selectedExam) {
@@ -499,37 +516,7 @@ const Results: React.FC = () => {
     const fetchResults = async () => {
       setLoading(true);
       try {
-        const response = await api.get(
-          `/admin/results/class/${selectedClass}/exam/${selectedExam}`
-        );
-        const data = response.data || {};
-        const studentList: StudentResult[] = data.students || [];
-        const subjectList: SubjectConfig[] = data.subjects || [];
-
-        setStudents(studentList);
-        setSubjects(subjectList);
-
-        const newMarks: Record<string, string> = {};
-        const newResultIds: Record<string, number | null> = {};
-
-        for (const student of studentList) {
-          for (const subj of student.subjects || []) {
-            const rKey = `${student.student_id}_${subj.subject_id}`;
-            newResultIds[rKey] = subj.result_id ?? null;
-
-            const comps = subj.components || [];
-            for (const comp of comps) {
-              if (comp.marks_obtained !== null && comp.marks_obtained !== undefined) {
-                newMarks[`${student.student_id}_${subj.subject_id}_${comp.component_code}`] = String(
-                  comp.marks_obtained
-                );
-              }
-            }
-          }
-        }
-
-        setMarks(newMarks);
-        setResultIds(newResultIds);
+        await reloadResults();
       } catch {
         toast.error('Failed to load results');
         setStudents([]);
@@ -545,43 +532,6 @@ const Results: React.FC = () => {
     () => subjects.filter((s) => s.components.length === 0),
     [subjects]
   );
-
-  const getSubjectSubtotal = (
-    studentId: number,
-    subjectId: number,
-    configured: ComponentConfig[]
-  ): number => {
-    let sum = 0;
-    for (const c of configured) {
-      const key = `${studentId}_${subjectId}_${c.component_code}`;
-      const raw = marks[key];
-      if (raw === undefined || raw === '') continue;
-      const n = parseFloat(raw);
-      if (!isNaN(n)) sum += n;
-    }
-    return sum;
-  };
-
-  const getStudentOverall = (studentId: number) => {
-    let obt = 0;
-    let max = 0;
-    for (const subj of subjects) {
-      for (const c of subj.components) {
-        const key = `${studentId}_${subj.id}_${c.component_code}`;
-        const raw = marks[key];
-        if (raw === undefined || raw === '') continue;
-        const n = parseFloat(raw);
-        if (isNaN(n)) continue;
-        obt += n;
-        max += c.max_marks;
-      }
-    }
-    if (max === 0) {
-      return { obt: 0, max: 0, pct: 0, grade: '-' };
-    }
-    const pct = (obt / max) * 100;
-    return { obt, max, pct, grade: calculateGrade(pct) };
-  };
 
   const handleComponentCommit = async (
     studentId: number,
@@ -639,6 +589,7 @@ const Results: React.FC = () => {
       if (savedId !== existingId) {
         setResultIds((prev) => ({ ...prev, [resultKey]: savedId }));
       }
+      await reloadResults();
     } catch (error: any) {
       toast.error(
         error.response?.data?.detail ||
@@ -901,15 +852,21 @@ const Results: React.FC = () => {
                   </th>
                   <th
                     rowSpan={2}
-                    className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-20"
+                    className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-20 border-r border-[#E2E8F0] dark:border-[#253044]"
                   >
                     Grade
                   </th>
                   <th
                     rowSpan={2}
-                    className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-16"
+                    className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-24 border-r border-[#E2E8F0] dark:border-[#253044]"
                   >
                     Result
+                  </th>
+                  <th
+                    rowSpan={2}
+                    className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-16"
+                  >
+                    Rank
                   </th>
                 </tr>
                 <tr className="border-b border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29]">
@@ -951,9 +908,7 @@ const Results: React.FC = () => {
 
               <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#253044]">
                 {students.map((student, index) => {
-                  const overall = getStudentOverall(student.student_id);
-                  const status = computeResultStatus(student.student_id, subjects, marks);
-                  const hasAny = overall.max > 0;
+                  const hasAny = student.total_obtained !== null && student.total_obtained !== undefined;
                   return (
                     <tr
                       key={student.student_id}
@@ -978,11 +933,10 @@ const Results: React.FC = () => {
                             </td>
                           );
                         }
-                        const subtotal = getSubjectSubtotal(
-                          student.student_id,
-                          subj.id,
-                          subj.components
+                        const subjData = student.subjects.find(
+                          (s) => s.subject_id === subj.id
                         );
+                        const subtotal = subjData?.marks_obtained ?? null;
                         return (
                           <React.Fragment key={subj.id}>
                             {subj.components.map((c) => {
@@ -1011,7 +965,7 @@ const Results: React.FC = () => {
                               key={`${subj.id}-sub`}
                               className="px-2 py-2 text-center text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/30 dark:bg-blue-950/10"
                             >
-                              {subtotal > 0 ? subtotal : '—'}
+                              {subtotal !== null ? subtotal : '—'}
                             </td>
                           </React.Fragment>
                         );
@@ -1020,9 +974,9 @@ const Results: React.FC = () => {
                       <td className="px-3 py-2 text-center text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] border-r border-[#E2E8F0] dark:border-[#253044] font-heading">
                         {hasAny ? (
                           <span>
-                            {overall.obt}{' '}
+                            {student.total_obtained}{' '}
                             <span className="text-[#475569] dark:text-[#94A3B8] font-normal">
-                              / {overall.max}
+                              / {student.total_max}
                             </span>
                           </span>
                         ) : (
@@ -1030,35 +984,36 @@ const Results: React.FC = () => {
                         )}
                       </td>
                       <td className="px-3 py-2 text-center text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] border-r border-[#E2E8F0] dark:border-[#253044] font-heading">
-                        {hasAny ? (
-                          `${overall.pct.toFixed(1)}%`
+                        {student.percentage !== null && student.percentage !== undefined ? (
+                          `${student.percentage}%`
                         ) : (
                           <span className="text-[#475569] dark:text-[#94A3B8]">—</span>
                         )}
                       </td>
-                      <td className="px-3 py-2 text-center">
-                        {hasAny ? (
+                      <td className="px-3 py-2 text-center border-r border-[#E2E8F0] dark:border-[#253044]">
+                        {student.grade ? (
                           <span
                             className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md text-xs font-bold border ${getGradeBadgeStyle(
-                              overall.grade
+                              student.grade
                             )}`}
                           >
-                            {overall.grade}
+                            {student.grade}
                           </span>
                         ) : (
                           <span className="text-[#475569] dark:text-[#94A3B8] text-xs">—</span>
                         )}
                       </td>
-                      <td className="px-3 py-2 text-center">
+                      <td className="px-3 py-2 text-center border-r border-[#E2E8F0] dark:border-[#253044]">
                         <span
-                          className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md text-xs font-bold border ${
-                            status === 'P'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60'
-                              : 'bg-red-100 text-red-800 border-red-200 dark:bg-red-950/70 dark:text-red-300 dark:border-red-900/60'
-                          }`}
+                          className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md text-xs font-bold border ${getResultStatusBadgeStyle(
+                            student.result_status
+                          )}`}
                         >
-                          {status}
+                          {student.result_status}
                         </span>
+                      </td>
+                      <td className="px-3 py-2 text-center text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] font-heading">
+                        {student.rank !== null && student.rank !== undefined ? student.rank : '—'}
                       </td>
                     </tr>
                   );

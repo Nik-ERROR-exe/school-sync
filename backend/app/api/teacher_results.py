@@ -1,20 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import joinedload
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, cast, Integer
+from sqlalchemy import select
 from typing import List
 from app.database import get_db
 from app.api.deps import get_current_user
 from app.models.teacher import Teacher
-from app.models.student import Student
-from app.models.result import Result
-from app.models.subject import Subject
 from app.models.teacher_class_subject import TeacherClassSubject
-from app.models.school_class import SchoolClass, class_subjects
 from app.schemas.result import ResultResponse, ResultSubmitRequest, ResultBatchCreateWithComponents
-from app.models.subject_exam_component import SubjectExamComponent
-from app.models.result_component import ResultComponent
-from app.services.result_service import create_result_batch_with_components, calculate_class_overall_results
+from app.services.result_service import compute_class_exam_results, create_result_batch_with_components
 
 router = APIRouter(prefix="/teacher/results", tags=["Teacher - Results"])
 
@@ -96,145 +89,82 @@ async def get_results_by_class_and_exam(
     if not teaches_here:
         raise HTTPException(status_code=403, detail="You are not assigned to this class.")
 
-    school_class = (await db.execute(
-        select(SchoolClass).where(SchoolClass.id == class_id)
-    )).scalars().first()
-    if school_class is None:
+    # 2. Fetch subject IDs this teacher teaches in this class
+    teacher_subject_ids = set(
+        (
+            await db.execute(
+                select(TeacherClassSubject.subject_id)
+                .where(
+                    TeacherClassSubject.teacher_id == current_user.id,
+                    TeacherClassSubject.class_id == class_id,
+                )
+                .distinct()
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    if not teacher_subject_ids:
         return {"students": [], "subjects": []}
 
-    # 2. Fetch subjects this teacher teaches in this class
-    subject_ids = (await db.execute(
-        select(TeacherClassSubject.subject_id)
-        .where(
-            TeacherClassSubject.teacher_id == current_user.id,
-            TeacherClassSubject.class_id == class_id
-        )
-        .distinct()
-    )).scalars().all()
-
-    if not subject_ids:
+    comp = await compute_class_exam_results(db, class_id, exam_type_id)
+    if comp.school_class is None:
         return {"students": [], "subjects": []}
 
-    subjects_stmt = (
-        select(Subject)
-        .where(Subject.id.in_(subject_ids))
-        .order_by(Subject.subject_name)
-    )
-    subjects = list((await db.execute(subjects_stmt)).scalars().all())
+    teacher_subjects = [s for s in comp.subjects if s.id in teacher_subject_ids]
 
-    # 3. Fetch existing results for this class and exam type
-    results_stmt = (
-        select(Result)
-        .options(
-            joinedload(Result.student),
-            joinedload(Result.subject),
-        )
-        .join(Result.student)
-        .where(
-            Student.class_id == class_id,
-            Result.exam_type_id == exam_type_id,
-            Result.subject_id.in_(subject_ids)
-        )
-    )
-    results = (await db.execute(results_stmt)).scalars().unique().all()
-
-    # Build lookup table for existing results: (student_id, subject_id) -> Result
-    results_lookup = {(r.student_id, r.subject_id): r for r in results}
-
-    # 4. Configured components per subject for this class + exam
-    smm_stmt = select(SubjectExamComponent).where(
-        SubjectExamComponent.class_name == school_class.class_name,
-        SubjectExamComponent.exam_type_id == exam_type_id,
-    )
-    smm_records = (await db.execute(smm_stmt)).scalars().unique().all()
-    comps_by_subject = {}
-    for c in smm_records:
-        comps_by_subject.setdefault(c.subject_id, []).append({
-            "component_code": c.component_code,
-            "display_label": c.display_label,
-            "max_marks": float(c.max_marks),
-            "display_order": c.display_order,
+    subject_list = []
+    for s in teacher_subjects:
+        cfg = comp.subject_configs[s.id]
+        subject_list.append({
+            "id": s.id,
+            "name": s.subject_name,
+            "components": [
+                {
+                    "component_code": c.component_code,
+                    "display_label": c.display_label,
+                    "max_marks": float(c.max_marks),
+                    "display_order": c.display_order,
+                }
+                for c in cfg.components
+            ],
         })
 
-    # 5. One query for all result_components in this class/exam batch
-    result_ids = [r.id for r in results]
-    rc_lookup = {}
-    if result_ids:
-        rc_stmt = select(ResultComponent).where(ResultComponent.result_id.in_(result_ids))
-        for rc in (await db.execute(rc_stmt)).scalars().all():
-            rc_lookup.setdefault(rc.result_id, []).append({
-                "component_code": rc.component_code,
-                "marks_obtained": float(rc.marks_obtained),
+    students_list = []
+    for student in comp.students:
+        student_subjects = []
+        for subj in teacher_subjects:
+            r = comp.results_lookup.get((student.id, subj.id))
+            sr = comp.subject_results[(student.id, subj.id)]
+            comps = comp.components_lookup.get(r.id, {}) if r else {}
+            student_subjects.append({
+                "subject_id": subj.id,
+                "subject_name": subj.subject_name,
+                "components": [
+                    {"component_code": code, "marks_obtained": float(val)}
+                    for code, val in comps.items()
+                ],
+                "marks_obtained": float(sr.marks_obtained) if sr.marks_obtained is not None else None,
+                "total_marks": float(sr.total_marks) if sr.total_marks is not None else None,
+                "percentage": float(sr.percentage) if sr.percentage is not None else None,
+                "grade": sr.grade,
+                "status": sr.status,
+                "result_id": r.id if r else None,
             })
 
-    # 6. Compute overall class summary (totals, percentage, overall grade, rank)
-    overall_summary = await calculate_class_overall_results(db, class_id, exam_type_id)
-
-    # 7. Fetch all students in this class
-    students_stmt = (
-        select(Student)
-        .where(Student.class_id == class_id)
-        .order_by(cast(Student.roll_no, Integer), Student.id)
-    )
-    students = (await db.execute(students_stmt)).scalars().all()
-
-    # 8. Construct response for each student
-    students_list = []
-    for student in students:
-        student_subjects = []
-        for subj in subjects:
-            r = results_lookup.get((student.id, subj.id))
-            if r:
-                student_subjects.append({
-                    "subject_id": subj.id,
-                    "subject_name": subj.subject_name,
-                    "components": rc_lookup.get(r.id, []),
-                    "marks_obtained": r.marks_obtained,
-                    "total_marks": r.total_marks,
-                    "percentage": r.percentage,
-                    "grade": r.grade,
-                    "status": r.status,
-                    "result_id": r.id,
-                })
-            else:
-                student_subjects.append({
-                    "subject_id": subj.id,
-                    "subject_name": subj.subject_name,
-                    "components": [],
-                    "marks_obtained": None,
-                    "total_marks": None,
-                    "percentage": None,
-                    "grade": None,
-                    "status": None,
-                    "result_id": None,
-                })
-
-        student_overall = overall_summary.get(student.id, {
-            "total_obtained": 0.0,
-            "total_max": 0.0,
-            "percentage": 0.0,
-            "grade": "-",
-            "rank": None
-        })
-
+        ov = comp.overall_results[student.id]
         students_list.append({
             "student_id": student.id,
             "roll_no": student.roll_no or "",
             "name": student.name,
-            "total_obtained": student_overall["total_obtained"],
-            "total_max": student_overall["total_max"],
-            "percentage": student_overall["percentage"],
-            "grade": student_overall["grade"],
-            "rank": student_overall["rank"],
+            "total_obtained": float(ov.total_obtained) if ov.total_obtained is not None else None,
+            "total_max": float(ov.total_max),
+            "percentage": float(ov.percentage) if ov.percentage is not None else None,
+            "grade": ov.grade,
+            "result_status": ov.result_status,
+            "rank": comp.ranks.get(student.id),
             "subjects": student_subjects,
-        })
-
-    subject_list = []
-    for s in subjects:
-        subject_list.append({
-            "id": s.id,
-            "name": s.subject_name,
-            "components": comps_by_subject.get(s.id, []),
         })
 
     return {"students": students_list, "subjects": subject_list}

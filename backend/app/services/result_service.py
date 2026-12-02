@@ -1,10 +1,12 @@
-from sqlalchemy import cast, Integer, delete
+from dataclasses import dataclass
+from decimal import Decimal
+from sqlalchemy import delete
 from sqlalchemy.orm import joinedload
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.models.result import Result
 from app.models.student import Student
-from app.models.school_class import SchoolClass
+from app.models.school_class import SchoolClass, class_subjects
 from app.models.subject import Subject
 from app.models.exam_type import ExamType
 from app.models.teacher_class_subject import TeacherClassSubject
@@ -13,173 +15,209 @@ from app.models.result_component import ResultComponent
 from app.schemas.result import ResultCreate, ResultCreateWithComponents
 
 from app.core.exceptions import ResourceNotFoundException, ValidationException, ForbiddenException
+from app.services.result_engine import (
+    ComponentConfig,
+    ExamOverallConfig,
+    ExamOverallResult,
+    StudentOverallEntry,
+    SubjectConfig,
+    SubjectResult,
+    compute_exam_overall,
+    compute_rank,
+    compute_subject,
+    to_decimal,
+)
 from typing import List, Optional
 from datetime import datetime
 
-import re
 
-def calculate_grade_and_percentage(marks_obtained: float, total_marks: float) -> tuple[float, str]:
-    if total_marks <= 0:
-        raise ValidationException("Total marks must be greater than 0.")
-    if marks_obtained < 0:
-        raise ValidationException("Marks obtained cannot be negative.")
-    if marks_obtained > total_marks:
-        raise ValidationException("Marks obtained cannot exceed total marks.")
-    percentage = (marks_obtained / total_marks) * 100
-    percentage = round(percentage, 2)
-    p = round(percentage, 2)
-    if p >= 91:
-        grade = "A1"
-    elif p >= 81:
-        grade = "A2"
-    elif p >= 71:
-        grade = "B1"
-    elif p >= 61:
-        grade = "B2"
-    elif p >= 51:
-        grade = "C1"
-    elif p >= 41:
-        grade = "C2"
-    else:
-        grade = "D"
-    return percentage, grade
+def roll_no_sort_key(roll_no: Optional[str], fallback_id: int = 0) -> tuple[int, int, str, int]:
+    """Sort numeric roll numbers numerically, and non-numeric roll numbers safely after."""
+    raw = (roll_no or "").strip()
+    if raw.isdigit():
+        return (0, int(raw), "", fallback_id)
+    return (1, 0, raw.lower(), fallback_id)
 
 
-def get_grading_scale_group(class_name: str) -> str:
-    """Extract standard number from class_name string (e.g., '1', '1 A', 'Std 9', '10 B').
-    Returns 'STD_1_8' for Std 1-8, 'STD_9_10' for Std 9-10.
+@dataclass
+class ClassExamComputation:
+    school_class: Optional[SchoolClass]
+    subjects: list[Subject]
+    subject_configs: dict[int, SubjectConfig]
+    students: list[Student]
+    results_lookup: dict[tuple[int, int], Result]
+    components_lookup: dict[int, dict[str, Decimal]]
+    subject_results: dict[tuple[int, int], SubjectResult]
+    overall_results: dict[int, ExamOverallResult]
+    ranks: dict[int, Optional[int]]
+
+
+def _build_subject_config(
+    subject_id: int,
+    subject_name: str,
+    components: list[SubjectExamComponent],
+) -> SubjectConfig:
+    return SubjectConfig(
+        subject_id=subject_id,
+        subject_name=subject_name,
+        components=tuple(
+            ComponentConfig(
+                component_code=c.component_code,
+                max_marks=to_decimal(c.max_marks),
+                display_label=c.display_label,
+                display_order=c.display_order,
+            )
+            for c in sorted(components, key=lambda x: (x.display_order, x.id))
+        ),
+    )
+
+
+async def compute_class_exam_results(
+    db: AsyncSession,
+    class_id: int,
+    exam_type_id: int,
+) -> ClassExamComputation:
+    """Load class, configured subjects/components, students, and marks from DB,
+    then delegate all subject, overall, and rank calculations to result_engine.
     """
-    if not class_name:
-        return "STD_1_8"
-    match = re.search(r'\b(10|[1-9])\b', class_name)
-    if match:
-        std_num = int(match.group(1))
-        if std_num in (9, 10):
-            return "STD_9_10"
-    return "STD_1_8"
+    school_class = (
+        await db.scalars(select(SchoolClass).where(SchoolClass.id == class_id))
+    ).first()
+    if school_class is None:
+        return ClassExamComputation(
+            school_class=None,
+            subjects=[],
+            subject_configs={},
+            students=[],
+            results_lookup={},
+            components_lookup={},
+            subject_results={},
+            overall_results={},
+            ranks={},
+        )
 
+    # Real source of class-subject mapping: class_subjects table
+    subjects_stmt = (
+        select(Subject)
+        .join(class_subjects, Subject.id == class_subjects.c.subject_id)
+        .where(class_subjects.c.class_id == class_id)
+        .order_by(Subject.subject_name)
+    )
+    subjects = list((await db.scalars(subjects_stmt)).all())
+    subject_map = {s.id: s for s in subjects}
 
-def calculate_overall_grade(percentage: float, scale_group: str) -> str:
-    p = round(percentage, 2)
-    # Unified school scale: A1 >= 91, A2 >= 81, B1 >= 71, B2 >= 61,
-    # C1 >= 51, C2 >= 41, else D. Scale applies to all classes uniformly.
-    if p >= 91:
-        return "A1"
-    elif p >= 81:
-        return "A2"
-    elif p >= 71:
-        return "B1"
-    elif p >= 61:
-        return "B2"
-    elif p >= 51:
-        return "C1"
-    elif p >= 41:
-        return "C2"
-    else:
-        return "D"
+    students = list(
+        (await db.scalars(select(Student).where(Student.class_id == class_id))).all()
+    )
+    students.sort(key=lambda s: roll_no_sort_key(s.roll_no, s.id))
+
+    student_ids = [s.id for s in students]
+    results: list[Result] = []
+    if student_ids:
+        results = list(
+            (
+                await db.scalars(
+                    select(Result)
+                    .options(joinedload(Result.subject), joinedload(Result.components))
+                    .where(
+                        Result.student_id.in_(student_ids),
+                        Result.exam_type_id == exam_type_id,
+                    )
+                )
+            )
+            .unique()
+            .all()
+        )
+
+    # Also include any subjects present in results that might not be in class_subjects
+    for r in results:
+        if r.subject and r.subject_id not in subject_map:
+            subjects.append(r.subject)
+            subject_map[r.subject_id] = r.subject
+    subjects.sort(key=lambda s: s.subject_name)
+
+    smm_records = list(
+        (
+            await db.scalars(
+                select(SubjectExamComponent).where(
+                    SubjectExamComponent.class_name == school_class.class_name,
+                    SubjectExamComponent.exam_type_id == exam_type_id,
+                )
+            )
+        ).all()
+    )
+    comps_by_subject_id: dict[int, list[SubjectExamComponent]] = {}
+    for c in smm_records:
+        comps_by_subject_id.setdefault(c.subject_id, []).append(c)
+
+    subject_configs: dict[int, SubjectConfig] = {
+        s.id: _build_subject_config(s.id, s.subject_name, comps_by_subject_id.get(s.id, []))
+        for s in subjects
+    }
+
+    results_lookup = {(r.student_id, r.subject_id): r for r in results}
+    components_lookup: dict[int, dict[str, Decimal]] = {}
+    for r in results:
+        components_lookup[r.id] = {
+            rc.component_code: to_decimal(rc.marks_obtained)
+            for rc in (r.components or [])
+        }
+
+    configured_subjects = [s for s in subjects if subject_configs[s.id].components]
+
+    subject_results: dict[tuple[int, int], SubjectResult] = {}
+    overall_results: dict[int, ExamOverallResult] = {}
+    rank_entries: list[StudentOverallEntry] = []
+
+    for student in students:
+        stu_subj_results_for_overall: list[SubjectResult] = []
+        for subj in subjects:
+            cfg = subject_configs[subj.id]
+            r = results_lookup.get((student.id, subj.id))
+            parts = components_lookup.get(r.id, {}) if r else {}
+            sr = compute_subject(parts, cfg)
+            subject_results[(student.id, subj.id)] = sr
+            if subj in configured_subjects:
+                stu_subj_results_for_overall.append(sr)
+
+        overall = compute_exam_overall(stu_subj_results_for_overall, ExamOverallConfig())
+        overall_results[student.id] = overall
+        rank_entries.append(StudentOverallEntry(student_id=student.id, overall=overall))
+
+    ranks = compute_rank(rank_entries)
+
+    return ClassExamComputation(
+        school_class=school_class,
+        subjects=subjects,
+        subject_configs=subject_configs,
+        students=students,
+        results_lookup=results_lookup,
+        components_lookup=components_lookup,
+        subject_results=subject_results,
+        overall_results=overall_results,
+        ranks=ranks,
+    )
 
 
 async def calculate_class_overall_results(db: AsyncSession, class_id: int, exam_type_id: int) -> dict:
-    """Compute overall totals, percentage, grade, and rank for every student in a class for a given exam type.
-    
-    Returns a dictionary mapping student_id to:
-    {
-        "total_obtained": float,
-        "total_max": float,
-        "percentage": float,
-        "grade": str,
-        "rank": int | None
-    }
-    """
-    school_class = (await db.scalars(select(SchoolClass).where(SchoolClass.id == class_id))).first()
-    class_name = school_class.class_name if school_class else ""
-    scale_group = get_grading_scale_group(class_name)
-
-    students = (await db.scalars(
-        select(Student)
-        .where(Student.class_id == class_id)
-        .order_by(cast(Student.roll_no, Integer), Student.id)
-    )).all()
-
-    if not students:
+    """Compute overall totals, percentage, grade, result_status, and rank for every student in a class."""
+    comp = await compute_class_exam_results(db, class_id, exam_type_id)
+    if not comp.students:
         return {}
 
-    student_ids = [s.id for s in students]
-
-    results = (await db.scalars(
-        select(Result)
-        .where(
-            Result.student_id.in_(student_ids),
-            Result.exam_type_id == exam_type_id
-        )
-    )).all()
-
-    student_results = {}
-    for r in results:
-        student_results.setdefault(r.student_id, []).append(r)
-
-    # Add result_status: P (Pass) if no subject total < 35% of its max; else F (Fail)
-    result_status = "P"
-    for student in students:
-        res_list = student_results.get(student.id, [])
-        if res_list:
-            for r in res_list:
-                if float(r.marks_obtained) < 0.35 * float(r.total_marks):
-                    result_status = "F"
-                    break
-        else:
-            result_status = "F"
-
     overall_summary = {}
-    for student in students:
-        res_list = student_results.get(student.id, [])
-        if not res_list:
-            overall_summary[student.id] = {
-                "total_obtained": 0.0,
-                "total_max": 0.0,
-                "percentage": 0.0,
-                "grade": calculate_overall_grade(0.0, scale_group),
-                "rank": None,
-                "has_results": False,
-                "result_status": "F"
-            }
-            continue
-
-        tot_obtained = sum(float(r.marks_obtained) for r in res_list)
-        tot_max = sum(float(r.total_marks) for r in res_list)
-        pct = round((tot_obtained * 100.0) / tot_max, 2) if tot_max > 0 else 0.0
-        grd = calculate_overall_grade(pct, scale_group)
-
-        # Compute per-subject pass/fail for this student on this exam
-        student_result_status = "P"
-        for r in res_list:
-            if float(r.marks_obtained) < 0.35 * float(r.total_marks):
-                student_result_status = "F"
-                break
-
+    for student in comp.students:
+        ov = comp.overall_results[student.id]
+        has_results = ov.total_obtained is not None
         overall_summary[student.id] = {
-            "total_obtained": round(tot_obtained, 2),
-            "total_max": round(tot_max, 2),
-            "percentage": pct,
-            "grade": grd,
-            "rank": None,
-            "has_results": True,
-            "result_status": student_result_status
+            "total_obtained": float(ov.total_obtained) if ov.total_obtained is not None else 0.0,
+            "total_max": float(ov.total_max),
+            "percentage": float(ov.percentage) if ov.percentage is not None else 0.0,
+            "grade": ov.grade,
+            "rank": comp.ranks.get(student.id),
+            "has_results": has_results,
+            "result_status": ov.result_status,
         }
-
-    ranked_students = [
-        (s_id, data["total_obtained"])
-        for s_id, data in overall_summary.items()
-        if data["has_results"]
-    ]
-    ranked_students.sort(key=lambda x: x[1], reverse=True)
-
-    current_rank = 1
-    for i, (s_id, score) in enumerate(ranked_students):
-        if i > 0 and score < ranked_students[i - 1][1]:
-            current_rank = i + 1
-        overall_summary[s_id]["rank"] = current_rank
-
     return overall_summary
 
 
@@ -341,13 +379,14 @@ async def create_result_batch_with_components(
                 )
 
         for code, entry in provided.items():
-            if entry.marks_obtained < 0:
+            marks_dec = to_decimal(entry.marks_obtained)
+            if marks_dec < 0:
                 raise ValidationException(
                     f"Component '{code}' marks_obtained "
                     f"({entry.marks_obtained}) cannot be negative."
                 )
-            component_max = float(config_by_code[code].max_marks)
-            if entry.marks_obtained > component_max:
+            component_max = to_decimal(config_by_code[code].max_marks)
+            if marks_dec > component_max:
                 raise ValidationException(
                     f"Component '{code}' marks_obtained "
                     f"({entry.marks_obtained}) exceeds configured max_marks "
@@ -355,9 +394,13 @@ async def create_result_batch_with_components(
                     f"{d.subject_id}, exam {d.exam_type_id}."
                 )
 
-        marks_obtained = sum(e.marks_obtained for e in provided.values())
-        total_marks = sum(float(c.max_marks) for c in config_components)
-        percentage, grade = calculate_grade_and_percentage(marks_obtained, total_marks)
+        subj_cfg = _build_subject_config(d.subject_id, "", config_components)
+        parts = {code: to_decimal(entry.marks_obtained) for code, entry in provided.items()}
+        sr = compute_subject(parts, subj_cfg)
+        marks_obtained = sr.marks_obtained if sr.marks_obtained is not None else Decimal("0")
+        total_marks = sr.total_marks
+        percentage = sr.percentage if sr.percentage is not None else Decimal("0")
+        grade = sr.grade or "-"
 
         rkey = (d.student_id, d.subject_id, d.exam_type_id)
         existing = existing_map.get(rkey)
@@ -470,24 +513,28 @@ async def update_result_with_components(
             )
 
     for code, entry in provided.items():
-        marks = entry["marks_obtained"]
-        if marks < 0:
+        marks_dec = to_decimal(entry["marks_obtained"])
+        if marks_dec < 0:
             raise ValidationException(
                 f"Component '{code}' marks_obtained "
-                f"({marks}) cannot be negative."
+                f"({entry['marks_obtained']}) cannot be negative."
             )
-        component_max = float(config_by_code[code].max_marks)
-        if marks > component_max:
+        component_max = to_decimal(config_by_code[code].max_marks)
+        if marks_dec > component_max:
             raise ValidationException(
                 f"Component '{code}' marks_obtained "
-                f"({marks}) exceeds configured max_marks "
+                f"({entry['marks_obtained']}) exceeds configured max_marks "
                 f"({component_max}) for class '{class_name}', subject "
                 f"{db_result.subject_id}, exam {db_result.exam_type_id}."
             )
 
-    marks_obtained = sum(float(e["marks_obtained"]) for e in provided.values())
-    total_marks = sum(float(c.max_marks) for c in config_components)
-    percentage, grade = calculate_grade_and_percentage(marks_obtained, total_marks)
+    subj_cfg = _build_subject_config(db_result.subject_id, "", config_components)
+    parts = {code: to_decimal(entry["marks_obtained"]) for code, entry in provided.items()}
+    sr = compute_subject(parts, subj_cfg)
+    marks_obtained = sr.marks_obtained if sr.marks_obtained is not None else Decimal("0")
+    total_marks = sr.total_marks
+    percentage = sr.percentage if sr.percentage is not None else Decimal("0")
+    grade = sr.grade or "-"
 
     await db.execute(
         delete(ResultComponent).where(ResultComponent.result_id == db_result.id)
