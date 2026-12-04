@@ -199,6 +199,12 @@ const subjectMaxMarksRoute = createRoute({
   component: SubjectMaxMarks,
 });
 
+const resultSchemesRoute = createRoute({
+  getParentRoute: () => dashboardLayoutRoute,
+  path: '/admin/result-schemes',
+  component: SubjectMaxMarks,
+});
+
 // Build route tree
 const routeTree = rootRoute.addChildren([
   indexRoute,
@@ -221,6 +227,7 @@ const routeTree = rootRoute.addChildren([
     teacherProfileRoute,
     classSubjectMappingRoute,
     subjectMaxMarksRoute,
+    resultSchemesRoute,
   ]),
 ]);
 

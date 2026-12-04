@@ -202,13 +202,29 @@ class SchemeExam(Base):
         SmallInteger, nullable=True
     )
     subject_round_mode: Mapped[Optional[str]] = mapped_column(String(12), nullable=True)
+    is_final: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    component_filter: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    subject_filter: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    grade_scale_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("grading_scales.id"), nullable=True
+    )
+    pass_marks: Mapped[Optional[Decimal]] = mapped_column(Numeric(6, 2), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("scheme_id", "exam_type_id", name="uq_scheme_exam"),
         CheckConstraint("kind IN ('DIRECT','DERIVED')", name="ck_scheme_exams_kind"),
         CheckConstraint(
-            "method IN ('AVERAGE_MARKS','SUM_MARKS','WEIGHTED_PERCENT','BEST_OF_N','LATEST','MAX','NORMALIZED_AVERAGE')",
+            "method IN ('AVERAGE_MARKS','SUM_MARKS','WEIGHTED_PERCENT','BEST_OF_N','LATEST','MAX','NORMALIZED_AVERAGE','COMPONENT_SUBSET')",
             name="ck_scheme_exams_method",
+        ),
+        Index(
+            "uq_one_final_exam",
+            "scheme_id",
+            unique=True,
+            postgresql_where=text("is_final"),
+            sqlite_where=text("is_final = 1"),
         ),
     )
 
@@ -217,6 +233,9 @@ class SchemeExam(Base):
     )
     exam_type: Mapped["ExamType"] = relationship(
         "ExamType", foreign_keys=[exam_type_id], lazy="select"
+    )
+    grade_scale: Mapped[Optional["GradingScale"]] = relationship(
+        "GradingScale", foreign_keys=[grade_scale_id], lazy="select"
     )
     components: Mapped[list["SchemeComponent"]] = relationship(
         "SchemeComponent",
@@ -278,6 +297,10 @@ class SchemeSubject(Base):
     )
     max_marks: Mapped[Optional[Decimal]] = mapped_column(Numeric(6, 2), nullable=True)
     pass_percent: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
+    pass_marks: Mapped[Optional[Decimal]] = mapped_column(Numeric(6, 2), nullable=True)
+    counts_in_pass: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
     grade_scale_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("grading_scales.id"), nullable=True
     )
@@ -300,6 +323,25 @@ class SchemeSubject(Base):
     )
     grade_scale: Mapped[Optional["GradingScale"]] = relationship(
         "GradingScale", foreign_keys=[grade_scale_id], lazy="select"
+    )
+
+
+class StudentSubjectEnrollment(Base):
+    __tablename__ = "student_subject_enrollments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("students.id", ondelete="CASCADE"), nullable=False
+    )
+    academic_year: Mapped[str] = mapped_column(String(9), nullable=False)
+    subject_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("subjects.id"), nullable=False
+    )
+    slot_code: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("student_id", "academic_year", "subject_id", name="uq_enrollment"),
+        Index("ix_enrollment_year_subject", "academic_year", "subject_id"),
     )
 
 

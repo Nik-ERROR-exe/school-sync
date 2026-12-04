@@ -194,3 +194,247 @@ export const subjectExamComponentsApi = {
     return response.data;
   },
 };
+
+export interface GradeBandDTO {
+  id?: number;
+  scale_id?: number;
+  grade: string;
+  min_value: number;
+  remark?: string | null;
+  grade_point?: number | null;
+  is_fail: boolean;
+  sort_order: number;
+}
+
+export interface GradingScaleDTO {
+  id: number;
+  name: string;
+  basis: 'PERCENT' | 'MARKS';
+  bands: GradeBandDTO[];
+}
+
+export interface SchemeExamSourceDTO {
+  id?: number;
+  source_exam_id?: number;
+  source_exam_type_id: number;
+  weight?: number | null;
+}
+
+export interface SchemeComponentDTO {
+  id?: number;
+  scheme_exam_id?: number;
+  subject_id: number;
+  code: string;
+  display_label: string;
+  max_marks: number;
+  counted_max?: number | null;
+  pass_min?: number | null;
+  include_in_total: boolean;
+  include_in_pass: boolean;
+  is_required: boolean;
+  display_order: number;
+}
+
+export interface SchemeExamDTO {
+  id?: number;
+  scheme_id?: number;
+  exam_type_id: number;
+  kind: 'DIRECT' | 'DERIVED';
+  display_order: number;
+  method?: string | null;
+  normalize_to?: number | null;
+  best_of_n?: number | null;
+  subject_round_decimals?: number | null;
+  subject_round_mode?: string | null;
+  sources: SchemeExamSourceDTO[];
+  components: SchemeComponentDTO[];
+}
+
+export interface SchemeSubjectDTO {
+  id?: number;
+  scheme_id?: number;
+  subject_id: number;
+  kind: 'SCORED' | 'GRADE_ONLY';
+  slot_code?: string | null;
+  counts_in_total: boolean;
+  max_marks?: number | null;
+  pass_percent?: number | null;
+  grade_scale_id?: number | null;
+  display_order: number;
+}
+
+export interface ResultSchemeSummaryDTO {
+  id: number;
+  class_name: string;
+  academic_year: string;
+  version: number;
+  name: string | null;
+  status: 'DRAFT' | 'ACTIVE' | 'ARCHIVED';
+  overall_scale_id: number | null;
+  pass_percent: number;
+  percent_decimals: number;
+  rounding_mode: 'HALF_UP' | 'HALF_EVEN' | 'UP' | 'DOWN';
+  rank_scope: 'SECTION' | 'STANDARD';
+  rank_basis: 'PERCENT' | 'TOTAL';
+  rank_include_failed: boolean;
+  missing_source_policy: 'USE_AVAILABLE' | 'TREAT_AS_ZERO' | 'BLOCK';
+  change_note: string | null;
+  created_at: string;
+  activated_at: string | null;
+}
+
+export interface ResultSchemeDetailDTO extends ResultSchemeSummaryDTO {
+  overall_scale: GradingScaleDTO | null;
+  exams: SchemeExamDTO[];
+  subjects: SchemeSubjectDTO[];
+}
+
+export interface SubjectCoverageItem {
+  subject_id: number;
+  subject_name: string;
+  divisions: string[];
+}
+
+export interface SchemeValidationDTO {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+export const gradingScalesApi = {
+  list: async (): Promise<GradingScaleDTO[]> => {
+    const res = await api.get('/admin/grading-scales/');
+    return res.data;
+  },
+  create: async (data: {
+    name: string;
+    basis: 'PERCENT' | 'MARKS';
+    bands: GradeBandDTO[];
+  }): Promise<GradingScaleDTO> => {
+    const res = await api.post('/admin/grading-scales/', data);
+    return res.data;
+  },
+  update: async (
+    id: number,
+    data: { name?: string; basis?: 'PERCENT' | 'MARKS'; bands?: GradeBandDTO[] }
+  ): Promise<GradingScaleDTO> => {
+    const res = await api.put(`/admin/grading-scales/${id}`, data);
+    return res.data;
+  },
+};
+
+export const resultSchemesApi = {
+  list: async (params?: {
+    class_name?: string;
+    academic_year?: string;
+    status?: string;
+  }): Promise<ResultSchemeSummaryDTO[]> => {
+    const res = await api.get('/admin/result-schemes/', { params });
+    return res.data;
+  },
+  get: async (id: number): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.get(`/admin/result-schemes/${id}`);
+    return res.data;
+  },
+  create: async (data: {
+    class_name: string;
+    academic_year?: string;
+    name?: string;
+    overall_scale_id?: number | null;
+  }): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.post('/admin/result-schemes/', data);
+    return res.data;
+  },
+  update: async (
+    id: number,
+    data: Partial<ResultSchemeSummaryDTO>
+  ): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.put(`/admin/result-schemes/${id}`, data);
+    return res.data;
+  },
+  copy: async (
+    id: number,
+    data?: { target_class_name?: string; target_academic_year?: string; name?: string }
+  ): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.post(`/admin/result-schemes/${id}/copy`, data || {});
+    return res.data;
+  },
+  replaceExams: async (
+    id: number,
+    exams: Omit<SchemeExamDTO, 'id' | 'scheme_id' | 'components'>[]
+  ): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.put(`/admin/result-schemes/${id}/exams`, { exams });
+    return res.data;
+  },
+  replaceSubjects: async (
+    id: number,
+    subjects: Omit<SchemeSubjectDTO, 'id' | 'scheme_id'>[]
+  ): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.put(`/admin/result-schemes/${id}/subjects`, { subjects });
+    return res.data;
+  },
+  replaceComponents: async (
+    id: number,
+    components: (Omit<SchemeComponentDTO, 'id' | 'scheme_exam_id'> & { exam_type_id: number })[]
+  ): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.put(`/admin/result-schemes/${id}/components`, { components });
+    return res.data;
+  },
+  copyExamComponents: async (
+    id: number,
+    source_exam_type_id: number,
+    target_exam_type_id: number
+  ): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.post(`/admin/result-schemes/${id}/components/copy-exam`, {
+      source_exam_type_id,
+      target_exam_type_id,
+    });
+    return res.data;
+  },
+  bulkAddComponent: async (
+    id: number,
+    data: {
+      exam_type_ids: number[];
+      subject_ids: number[];
+      code: string;
+      display_label: string;
+      max_marks: number;
+      include_in_total?: boolean;
+      include_in_pass?: boolean;
+      is_required?: boolean;
+    }
+  ): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.post(`/admin/result-schemes/${id}/components/bulk`, data);
+    return res.data;
+  },
+  subjectCoverage: async (
+    id: number
+  ): Promise<{ class_name: string; subjects: SubjectCoverageItem[]; warnings: string[] }> => {
+    const res = await api.get(`/admin/result-schemes/${id}/subject-coverage`);
+    return res.data;
+  },
+  validate: async (id: number): Promise<SchemeValidationDTO> => {
+    const res = await api.post(`/admin/result-schemes/${id}/validate`);
+    return res.data;
+  },
+  activate: async (id: number): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.post(`/admin/result-schemes/${id}/activate`);
+    return res.data;
+  },
+  testCalculate: async (
+    id: number,
+    data: {
+      exam_type_id: number;
+      marks: Record<number, Record<number, Record<string, { marks_obtained: number | null; mark_status: string }>>>;
+    }
+  ) => {
+    const res = await api.post(`/admin/result-schemes/${id}/test-calculate`, data);
+    return res.data;
+  },
+  preview: async (id: number, class_id: number, exam_type_id: number) => {
+    const res = await api.get(`/admin/result-schemes/${id}/preview`, {
+      params: { class_id, exam_type_id },
+    });
+    return res.data;
+  },
+};

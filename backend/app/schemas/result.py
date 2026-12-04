@@ -42,8 +42,8 @@ class ResultResponse(BaseModel):
 
     marks_obtained: float
     total_marks: float
-    percentage: float
-    grade: str
+    percentage: Optional[float] = None
+    grade: Optional[str] = None
     status: str
     submitted_by_id: int
     approved_by_id: Optional[int] = None

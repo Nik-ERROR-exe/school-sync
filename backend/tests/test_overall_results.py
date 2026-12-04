@@ -2,7 +2,9 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.date_utils import get_current_academic_year
 from app.models.exam_type import ExamType
+from app.models.result_scheme import GradeBand as OrmGradeBand, GradingScale, ResultScheme
 from app.models.school_class import SchoolClass
 from app.models.student import Student
 from app.models.subject import Subject
@@ -10,34 +12,42 @@ from app.models.subject_exam_component import SubjectExamComponent
 from app.models.teacher import Teacher
 from app.schemas.result import ResultCreateWithComponents
 from app.schemas.result_component import ResultComponentEntry
-from app.services.result_engine import lookup_grade
+from app.services.result_engine import GradeBand, lookup_grade
 from app.services.result_service import (
     calculate_class_overall_results,
     create_result_batch_with_components,
 )
 
+TEST_7_TIER_BANDS = (
+    GradeBand("A1", Decimal("91")),
+    GradeBand("A2", Decimal("81")),
+    GradeBand("B1", Decimal("71")),
+    GradeBand("B2", Decimal("61")),
+    GradeBand("C1", Decimal("51")),
+    GradeBand("C2", Decimal("41")),
+    GradeBand("D", Decimal("0")),
+)
+
 
 # Note: get_grading_scale_group and calculate_overall_grade were removed from
 # result_service.py when all grading logic was consolidated into the pure
-# result_engine package (lookup_grade). These boundary tests now exercise
-# lookup_grade directly.
+# result_engine package (lookup_grade) and DB-driven ResultScheme.
 def test_unified_grading_scale_boundaries():
-    # Unified 7-tier scale applied to every class
-    assert lookup_grade(Decimal("100.0")) == "A1"
-    assert lookup_grade(Decimal("91.0")) == "A1"
-    assert lookup_grade(Decimal("90.99")) == "A2"
-    assert lookup_grade(Decimal("81.0")) == "A2"
-    assert lookup_grade(Decimal("80.99")) == "B1"
-    assert lookup_grade(Decimal("71.0")) == "B1"
-    assert lookup_grade(Decimal("70.99")) == "B2"
-    assert lookup_grade(Decimal("61.0")) == "B2"
-    assert lookup_grade(Decimal("60.99")) == "C1"
-    assert lookup_grade(Decimal("51.0")) == "C1"
-    assert lookup_grade(Decimal("50.99")) == "C2"
-    assert lookup_grade(Decimal("41.0")) == "C2"
-    assert lookup_grade(Decimal("40.99")) == "D"
-    assert lookup_grade(Decimal("40.0")) == "D"
-    assert lookup_grade(Decimal("0.0")) == "D"
+    assert lookup_grade(Decimal("100.0"), TEST_7_TIER_BANDS) == "A1"
+    assert lookup_grade(Decimal("91.0"), TEST_7_TIER_BANDS) == "A1"
+    assert lookup_grade(Decimal("90.99"), TEST_7_TIER_BANDS) == "A2"
+    assert lookup_grade(Decimal("81.0"), TEST_7_TIER_BANDS) == "A2"
+    assert lookup_grade(Decimal("80.99"), TEST_7_TIER_BANDS) == "B1"
+    assert lookup_grade(Decimal("71.0"), TEST_7_TIER_BANDS) == "B1"
+    assert lookup_grade(Decimal("70.99"), TEST_7_TIER_BANDS) == "B2"
+    assert lookup_grade(Decimal("61.0"), TEST_7_TIER_BANDS) == "B2"
+    assert lookup_grade(Decimal("60.99"), TEST_7_TIER_BANDS) == "C1"
+    assert lookup_grade(Decimal("51.0"), TEST_7_TIER_BANDS) == "C1"
+    assert lookup_grade(Decimal("50.99"), TEST_7_TIER_BANDS) == "C2"
+    assert lookup_grade(Decimal("41.0"), TEST_7_TIER_BANDS) == "C2"
+    assert lookup_grade(Decimal("40.99"), TEST_7_TIER_BANDS) == "D"
+    assert lookup_grade(Decimal("40.0"), TEST_7_TIER_BANDS) == "D"
+    assert lookup_grade(Decimal("0.0"), TEST_7_TIER_BANDS) == "D"
 
 
 @pytest.mark.asyncio
@@ -56,6 +66,23 @@ async def test_calculate_class_overall_results_and_ranks(db: AsyncSession):
 
     klass = SchoolClass(class_name="1", division="A")
     db.add(klass)
+    await db.flush()
+
+    scale = GradingScale(name="Test 7-Tier", basis="PERCENT")
+    db.add(scale)
+    await db.flush()
+    for idx, b in enumerate(TEST_7_TIER_BANDS):
+        db.add(OrmGradeBand(scale_id=scale.id, grade=b.grade, min_value=b.min_value, sort_order=idx))
+    db.add(
+        ResultScheme(
+            class_name="1",
+            academic_year=get_current_academic_year(),
+            version=1,
+            status="ACTIVE",
+            overall_scale_id=scale.id,
+            pass_percent=Decimal("35"),
+        )
+    )
     await db.flush()
 
     s1 = Subject(subject_name="Marathi", code="MAR")

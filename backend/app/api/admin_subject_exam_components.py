@@ -18,9 +18,10 @@ from app.schemas.subject_exam_component import (
 
 router = APIRouter(
     prefix="/admin/subject-exam-components",
-    tags=["Admin - Subject Exam Components"],
+    tags=["Admin - Subject Exam Components (Deprecated)"],
     dependencies=[Depends(require_admin)]
 )
+"""DEPRECATED: Use /admin/result-schemes instead. Kept for backward compatibility."""
 
 
 def _to_response(record: SubjectExamComponent) -> SubjectExamComponentResponse:

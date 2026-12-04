@@ -20,6 +20,7 @@ from app.models.result_scheme import (
     SchemeExamSource,
     SchemeSubject,
     SchemeComponent,
+    StudentSubjectEnrollment,
 )
 
 __all__ = [
@@ -45,5 +46,6 @@ __all__ = [
     "SchemeExamSource",
     "SchemeSubject",
     "SchemeComponent",
+    "StudentSubjectEnrollment",
 ]
 

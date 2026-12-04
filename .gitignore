@@ -31,3 +31,6 @@ backend.zip
 .claude/
 
 /graphify-out/
+
+backend/tests/fixtures/*.xlsx
+backend/tests/golden_report.txt

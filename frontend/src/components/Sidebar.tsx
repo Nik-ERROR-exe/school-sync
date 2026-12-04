@@ -150,10 +150,10 @@ const Sidebar: React.FC = () => {
           icon: Layers,
           roles: ['ADMIN'],
         },
-        // Admin Only: Max Marks Configuration (restored)
+        // Admin Only: Result Rulebook Wizard
         {
-          to: '/admin/subject-max-marks',
-          label: 'Max Marks Config',
+          to: '/admin/result-schemes',
+          label: t('rulebook.nav_title') || 'Result rulebooks',
           icon: Settings,
           roles: ['ADMIN'],
         },
