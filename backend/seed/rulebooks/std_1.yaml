@@ -1,0 +1,84 @@
+class_name: "1"
+name: "Std 1 Rulebook"
+overall_scale: STD_1_8
+pass_percent: 35
+percent_decimals: 2
+rounding_mode: HALF_UP
+rank_scope: SECTION
+rank_basis: PERCENT
+rank_include_failed: true
+missing_source_policy: TREAT_AS_ZERO
+
+exams:
+  - exam_type: Semester 1
+    kind: DIRECT
+    display_order: 1
+  - exam_type: Semester 2
+    kind: DIRECT
+    display_order: 2
+    is_final: true
+
+subjects:
+  - name: Marathi
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    pass_marks: 35
+    display_order: 1
+    components:
+      - { code: AKARIKH, label: Akarikh, max_marks: 70 }
+      - { code: ORAL, label: Oral, max_marks: 10 }
+      - { code: WRITTEN, label: Written, max_marks: 20 }
+  - name: English
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    pass_marks: 35
+    display_order: 2
+    components:
+      - { code: AKARIKH, label: Akarikh, max_marks: 70 }
+      - { code: ORAL, label: Oral, max_marks: 10 }
+      - { code: WRITTEN, label: Written, max_marks: 20 }
+  - name: Mathematics
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    pass_marks: 35
+    display_order: 3
+    components:
+      - { code: AKARIKH, label: Akarikh, max_marks: 70 }
+      - { code: ORAL, label: Oral, max_marks: 10 }
+      - { code: WRITTEN, label: Written, max_marks: 20 }
+  - name: Drawing
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    pass_marks: 35
+    display_order: 4
+    components:
+      - { code: PRACTICAL, label: Practical, max_marks: 50 }
+      - { code: ACTIVITY, label: Activity, max_marks: 50 }
+  - name: Karyanubhav
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    pass_marks: 14
+    display_order: 5
+    components:
+      - { code: PRACTICAL, label: Practical, max_marks: 50 }
+      - { code: ACTIVITY, label: Activity, max_marks: 50 }
+  - name: Sharirik Shikshan
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    pass_marks: 22
+    display_order: 6
+    components:
+      - { code: PRACTICAL, label: Practical, max_marks: 50 }
+      - { code: ACTIVITY, label: Activity, max_marks: 50 }

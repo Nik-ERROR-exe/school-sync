@@ -1,0 +1,127 @@
+enabled: false
+class_name: "9"
+name: "Std 9 Rulebook"
+overall_scale: STD_9
+pass_percent: 35
+percent_decimals: 2
+rounding_mode: HALF_UP
+rank_scope: SECTION
+rank_basis: PERCENT
+rank_include_failed: true
+missing_source_policy: TREAT_AS_ZERO
+
+exams:
+  - exam_type: Semester 1
+    kind: DIRECT
+    display_order: 1
+  - exam_type: Semester 2
+    kind: DIRECT
+    display_order: 2
+  - exam_type: Annual
+    kind: DERIVED
+    display_order: 3
+    method: AVERAGE_MARKS
+    sources:
+      - Semester 1
+      - Semester 2
+    subject_round_decimals: 0
+    subject_round_mode: HALF_UP
+    is_final: true
+
+subjects:
+  - name: Marathi
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    display_order: 1
+    components:
+      - { code: ORAL, label: Oral, max_marks: 20 }
+      - { code: WRITTEN, label: Written, max_marks: 80 }
+  - name: Hindi
+    kind: SCORED
+    slot_code: SECOND_LANG
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    display_order: 2
+    components:
+      - { code: ORAL, label: Oral, max_marks: 20 }
+      - { code: WRITTEN, label: Written, max_marks: 80 }
+  - name: Sanskrit
+    kind: SCORED
+    slot_code: SECOND_LANG
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    display_order: 3
+    components:
+      - { code: ORAL, label: Oral, max_marks: 20 }
+      - { code: WRITTEN, label: Written, max_marks: 80 }
+  - name: English
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    display_order: 4
+    components:
+      - { code: ORAL, label: Oral, max_marks: 20 }
+      - { code: WRITTEN, label: Written, max_marks: 80 }
+  - name: Mathematics
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    display_order: 5
+    components:
+      - { code: ORAL, label: Oral, max_marks: 20 }
+      - { code: MATH_I, label: Maths I, max_marks: 40 }
+      - { code: MATH_II, label: Maths II, max_marks: 40 }
+  - name: Science
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    display_order: 6
+    components:
+      - { code: ORAL, label: Oral, max_marks: 20 }
+      - { code: SCI_I, label: Sci I, max_marks: 40 }
+      - { code: SCI_II, label: Sci II, max_marks: 40 }
+  - name: Social Science
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    display_order: 7
+    components:
+      - { code: ORAL_HIST, label: Oral Hist, max_marks: 10 }
+      - { code: HISTORY, label: History, max_marks: 40 }
+      - { code: ORAL_GEO, label: Oral Geo, max_marks: 10 }
+      - { code: GEOGRAPHY, label: Geography, max_marks: 40 }
+  - name: Water Safety
+    kind: GRADE_ONLY
+    counts_in_total: false
+    counts_in_pass: false
+    max_marks: 50
+    grade_scale: STD_9_WS
+    display_order: 8
+    components:
+      - { code: TOTAL, label: Total, max_marks: 50 }
+  - name: R.S.P
+    kind: GRADE_ONLY
+    counts_in_total: false
+    counts_in_pass: false
+    max_marks: 100
+    grade_scale: STD_9_RSP_PE
+    display_order: 9
+    components:
+      - { code: TOTAL, label: Total, max_marks: 100 }
+  - name: Sharirik Shikshan
+    kind: GRADE_ONLY
+    counts_in_total: false
+    counts_in_pass: false
+    max_marks: 100
+    grade_scale: STD_9_RSP_PE
+    display_order: 10
+    components:
+      - { code: TOTAL, label: Total, max_marks: 100 }

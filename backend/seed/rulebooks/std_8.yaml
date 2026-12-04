@@ -1,0 +1,116 @@
+class_name: "8"
+name: "Std 8 Rulebook"
+overall_scale: STD_1_8
+pass_percent: 35
+percent_decimals: 2
+rounding_mode: HALF_UP
+rank_scope: SECTION
+rank_basis: PERCENT
+rank_include_failed: true
+missing_source_policy: TREAT_AS_ZERO
+
+exams:
+  - exam_type: Semester 1
+    kind: DIRECT
+    display_order: 1
+  - exam_type: Semester 2
+    kind: DIRECT
+    display_order: 2
+    is_final: true
+  - exam_type: PAT
+    enabled: false
+    kind: DERIVED
+    display_order: 3
+    method: COMPONENT_SUBSET
+    sources:
+      - Semester 2
+    component_filter: [ORAL, WRITTEN]
+    subject_filter: [Marathi, English, Mathematics]
+    grade_scale: PAT
+    pass_marks: 18
+
+subjects:
+  - name: Marathi
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    display_order: 1
+    components:
+      - { code: AKARIKH, label: Akarikh, max_marks: 40 }
+      - { code: ORAL, label: Oral, max_marks: 10 }
+      - { code: WRITTEN, label: Written, max_marks: 50 }
+  - name: Hindi
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    display_order: 2
+    components:
+      - { code: AKARIKH, label: Akarikh, max_marks: 40 }
+      - { code: ORAL, label: Oral, max_marks: 10 }
+      - { code: WRITTEN, label: Written, max_marks: 50 }
+  - name: English
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    display_order: 3
+    components:
+      - { code: AKARIKH, label: Akarikh, max_marks: 40 }
+      - { code: ORAL, label: Oral, max_marks: 10 }
+      - { code: WRITTEN, label: Written, max_marks: 50 }
+  - name: Mathematics
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    display_order: 4
+    components:
+      - { code: AKARIKH, label: Akarikh, max_marks: 40 }
+      - { code: ORAL, label: Oral, max_marks: 10 }
+      - { code: WRITTEN, label: Written, max_marks: 50 }
+  - name: Science
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    display_order: 5
+    components:
+      - { code: AKARIKH, label: Akarikh, max_marks: 40 }
+      - { code: ORAL, label: Oral, max_marks: 10 }
+      - { code: WRITTEN, label: Written, max_marks: 50 }
+  - name: Social Science
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 100
+    display_order: 6
+    components:
+      - { code: AKARIKH, label: Akarikh, max_marks: 40 }
+      - { code: ORAL, label: Oral, max_marks: 10 }
+      - { code: WRITTEN, label: Written, max_marks: 50 }
+  - name: Drawing
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: false
+    max_marks: 100
+    display_order: 7
+    components:
+      - { code: TOTAL, label: Total, max_marks: 100 }
+  - name: Karyanubhav
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: false
+    max_marks: 100
+    display_order: 8
+    components:
+      - { code: TOTAL, label: Total, max_marks: 100 }
+  - name: Sharirik Shikshan
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: false
+    max_marks: 100
+    display_order: 9
+    components:
+      - { code: TOTAL, label: Total, max_marks: 100 }

@@ -1,0 +1,144 @@
+# Grade scales for Std 1-9 rulebooks.
+# Loaded idempotently by backend/scripts/load_rulebooks.py.
+
+scales:
+  - name: STD_1_8
+    basis: PERCENT
+    bands:
+      - grade: A1
+        min_value: 91
+        is_fail: false
+        sort_order: 1
+      - grade: A2
+        min_value: 81
+        is_fail: false
+        sort_order: 2
+      - grade: B1
+        min_value: 71
+        is_fail: false
+        sort_order: 3
+      - grade: B2
+        min_value: 61
+        is_fail: false
+        sort_order: 4
+      - grade: C1
+        min_value: 51
+        is_fail: false
+        sort_order: 5
+      - grade: C2
+        min_value: 41
+        is_fail: false
+        sort_order: 6
+      - grade: D
+        min_value: 0
+        is_fail: false
+        sort_order: 7
+
+  - name: PAT
+    basis: PERCENT
+    bands:
+      - grade: A1
+        min_value: 91
+        is_fail: false
+        sort_order: 1
+      - grade: A2
+        min_value: 81
+        is_fail: false
+        sort_order: 2
+      - grade: B1
+        min_value: 71
+        is_fail: false
+        sort_order: 3
+      - grade: B2
+        min_value: 61
+        is_fail: false
+        sort_order: 4
+      - grade: C1
+        min_value: 51
+        is_fail: false
+        sort_order: 5
+      - grade: C2
+        min_value: 41
+        is_fail: false
+        sort_order: 6
+      - grade: D
+        min_value: 36
+        is_fail: false
+        sort_order: 7
+      - grade: E1
+        min_value: 21
+        is_fail: false
+        sort_order: 8
+      - grade: E2
+        min_value: 0
+        is_fail: true
+        sort_order: 9
+
+  - name: STD_9
+    basis: PERCENT
+    bands:
+      - grade: A
+        min_value: 75
+        remark: Excellent
+        is_fail: false
+        sort_order: 1
+      - grade: B
+        min_value: 60
+        remark: Very Good
+        is_fail: false
+        sort_order: 2
+      - grade: C
+        min_value: 50
+        remark: Good
+        is_fail: false
+        sort_order: 3
+      - grade: D
+        min_value: 35
+        remark: Average
+        is_fail: false
+        sort_order: 4
+      - grade: E
+        min_value: 0
+        remark: Unsatisfactory
+        is_fail: true
+        sort_order: 5
+
+  - name: STD_9_WS
+    basis: MARKS
+    bands:
+      - grade: A
+        min_value: 30
+        is_fail: false
+        sort_order: 1
+      - grade: B
+        min_value: 23
+        is_fail: false
+        sort_order: 2
+      - grade: C
+        min_value: 18
+        is_fail: false
+        sort_order: 3
+      - grade: D
+        min_value: 0
+        is_fail: false
+        sort_order: 4
+
+  - name: STD_9_RSP_PE
+    basis: MARKS
+    bands:
+      - grade: A
+        min_value: 60
+        is_fail: false
+        sort_order: 1
+      - grade: B
+        min_value: 45
+        is_fail: false
+        sort_order: 2
+      - grade: C
+        min_value: 35
+        is_fail: false
+        sort_order: 3
+      - grade: D
+        min_value: 0
+        is_fail: false
+        sort_order: 4
