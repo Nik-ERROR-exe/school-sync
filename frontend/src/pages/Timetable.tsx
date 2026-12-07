@@ -10,7 +10,7 @@ import api from '../api';
 import { Loader2, AlertCircle, Sparkles, CalendarDays, CheckCircle2, Clock, AlertTriangle } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 
-// ─── Admin Landing Page ─────────────────────────────────────────────────────
+// ─── Admin Landing Page ─────────────────────────────────────────────
 interface LandingPageProps {
   hasSavedTimetable: boolean;
   onStartWizard: () => void;
