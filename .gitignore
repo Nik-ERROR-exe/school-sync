@@ -32,5 +32,6 @@ backend.zip
 
 /graphify-out/
 
-backend/tests/fixtures/*.xlsx
+backend/backups/
+backend/tests/fixtures/*.xls*
 backend/tests/golden_report.txt
