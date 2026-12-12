@@ -571,7 +571,7 @@ const Results: React.FC = () => {
         </div>
       </div>
 
-      {/* EXAM CONFIGURATION */}
+      {/* EXAM CONFIGURATION  */}
       <div className="rounded-2xl border border-[#E2E8F0] dark:border-[#253044] bg-white dark:bg-[#10151F] p-5 md:p-6 shadow-sm">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
