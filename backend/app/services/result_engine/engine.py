@@ -66,6 +66,7 @@ class SubjectConfig:
     rounding_mode: RoundingMode = RoundingMode.HALF_UP
     decimal_places: int = 2
     absent_fails_subject: bool = True
+    evaluate_pass_fail: bool = True
     display_order: int = 0
 
     def __post_init__(self) -> None:
@@ -102,6 +103,7 @@ class ExamConfig:
     subject_round_decimals: Optional[int] = None
     subject_round_mode: Optional[RoundingMode] = None
     is_final: bool = False
+    show_pass_fail: bool = True
     component_filter: Optional[tuple[str, ...]] = None
     subject_filter: Optional[tuple[int, ...]] = None
     grade_scale: Optional[GradingScaleConfig] = None
@@ -154,6 +156,7 @@ class ExamOverallConfig:
     grade_bands: Optional[tuple[GradeBand, ...]] = None
     rounding_mode: RoundingMode = RoundingMode.HALF_UP
     decimal_places: int = 2
+    show_pass_fail: bool = True
 
 
 @dataclass(frozen=True)
@@ -172,7 +175,7 @@ class SubjectResult:
     percentage: Optional[Decimal]
     exact_percentage: Optional[Decimal]
     grade: Optional[str]
-    status: str  # "PASS" | "FAIL" | "INCOMPLETE" | "EXEMPT"
+    status: Optional[str]  # "PASS" | "FAIL" | "INCOMPLETE" | "EXEMPT" | None
     remark: Optional[str] = None
     kind: str = "SCORED"
     counts_in_total: bool = True
@@ -185,7 +188,7 @@ class ExamOverallResult:
     percentage: Optional[Decimal]
     exact_percentage: Optional[Decimal]
     grade: Optional[str]
-    result_status: str  # "PASS" | "FAIL" | "INCOMPLETE"
+    result_status: Optional[str]  # "PASS" | "FAIL" | "INCOMPLETE" | None
     remark: Optional[str] = None
     incomplete_reason: Optional[str] = None
 
@@ -350,7 +353,9 @@ def compute_subject(
 
     grade, remark, band_is_fail = _lookup_scale(config.grade_scale, exact_pct, marks_obtained)
 
-    if not config.counts_in_pass:
+    if not config.evaluate_pass_fail:
+        subj_status: Optional[str] = None
+    elif not config.counts_in_pass:
         subj_status = "PASS"
     else:
         failed_threshold = False
@@ -533,7 +538,9 @@ def compute_derived_subject(
         display_pct = None
 
     grade, remark, band_is_fail = _lookup_scale(subject_config.grade_scale, exact_pct, rounded_marks)
-    if not subject_config.counts_in_pass:
+    if not subject_config.evaluate_pass_fail or not exam_config.show_pass_fail:
+        status: Optional[str] = None
+    elif not subject_config.counts_in_pass:
         status = "PASS"
     else:
         failed_threshold = False
@@ -593,7 +600,7 @@ def compute_exam_overall(
             exact_percentage=None,
             grade=None,
             remark=None,
-            result_status="INCOMPLETE",
+            result_status=None if not cfg.show_pass_fail else "INCOMPLETE",
         )
 
     total_obtained = sum(
@@ -620,12 +627,15 @@ def compute_exam_overall(
             exact_percentage=exact_pct,
             grade=None,
             remark=None,
-            result_status="INCOMPLETE",
+            result_status=None if not cfg.show_pass_fail else "INCOMPLETE",
         )
 
     grade, remark, band_is_fail = _lookup_scale(scale, exact_pct, total_obtained)
-    any_failed = any(s.status == "FAIL" for s in subjects if s.status != "EXEMPT")
-    result_status = "FAIL" if (any_failed or band_is_fail) else "PASS"
+    if not cfg.show_pass_fail:
+        result_status: Optional[str] = None
+    else:
+        any_failed = any(s.status == "FAIL" for s in subjects if s.status != "EXEMPT")
+        result_status = "FAIL" if (any_failed or band_is_fail) else "PASS"
 
     return ExamOverallResult(
         total_obtained=rounded_obtained,

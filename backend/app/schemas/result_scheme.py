@@ -54,6 +54,7 @@ class SchemeExamInput(BaseModel):
     subject_round_decimals: Optional[int] = None
     subject_round_mode: Optional[str] = None
     is_final: bool = False
+    show_pass_fail: bool = True
     component_filter: Optional[str] = Field(default=None, max_length=200)
     subject_filter: Optional[str] = Field(default=None, max_length=500)
     grade_scale_id: Optional[int] = None
@@ -73,6 +74,7 @@ class SchemeExamResponse(BaseModel):
     subject_round_decimals: Optional[int] = None
     subject_round_mode: Optional[str] = None
     is_final: bool = False
+    show_pass_fail: bool = True
     component_filter: Optional[str] = None
     subject_filter: Optional[str] = None
     grade_scale_id: Optional[int] = None
@@ -190,6 +192,7 @@ class SchemeComponentsReplaceRequest(BaseModel):
 class CopyExamComponentsRequest(BaseModel):
     source_exam_type_id: int
     target_exam_type_id: int
+    overwrite: bool = False
 
 
 class BulkAddComponentRequest(BaseModel):
@@ -210,6 +213,27 @@ class SchemeValidationResponse(BaseModel):
     valid: bool
     errors: List[str] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
+
+
+class StandardSubjectResponse(BaseModel):
+    subject_id: int
+    subject_name: str
+    code: str
+    divisions: List[str] = Field(default_factory=list)
+
+
+class FinalResultConfigRequest(BaseModel):
+    mode: str = Field(..., pattern="^(SEMESTER_2_ONLY|AVERAGE_SEM_1_2|OTHER)$")
+    missing_source_policy: Optional[str] = Field(
+        default=None, pattern="^(USE_AVAILABLE|TREAT_AS_ZERO|BLOCK)$"
+    )
+    final_exam_type_id: Optional[int] = None
+    method: Optional[str] = None
+    normalize_to: Optional[Decimal] = None
+    best_of_n: Optional[int] = None
+    subject_round_decimals: Optional[int] = None
+    subject_round_mode: Optional[str] = None
+    sources: List[SchemeExamSourceInput] = Field(default_factory=list)
 
 
 class TestCalculatePartInput(BaseModel):

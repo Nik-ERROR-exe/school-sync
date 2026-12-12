@@ -7,6 +7,7 @@ from app.api.deps import require_admin
 from app.models.exam_type import ExamType
 from app.schemas.exam_type import ExamTypeCreate, ExamTypeUpdate, ExamTypeResponse
 from app.core.exceptions import ResourceNotFoundException, ConflictException
+from app.services.result_engine.scheme_loader import is_unit_exam_type
 
 router = APIRouter(
     prefix="/admin/exam-types",
@@ -18,7 +19,16 @@ router = APIRouter(
 @router.post("/", response_model=ExamTypeResponse, status_code=status.HTTP_201_CREATED)
 async def create_exam_type(data: ExamTypeCreate, db: AsyncSession = Depends(get_db)):
     """Creates a new exam type (e.g. Midterm, Quiz, Final) with weightage asynchronously."""
-    db_exam = ExamType(name=data.name, weightage=data.weightage)
+    resolved_category = data.category
+    if not resolved_category:
+        norm = " ".join((data.name or "").strip().lower().split())
+        if not is_unit_exam_type(data.name, None) and (
+            norm in {"annual", "final", "term 1", "term 2"} or "semester" in norm or norm.startswith("sem ")
+        ):
+            resolved_category = "SEMESTER"
+        else:
+            resolved_category = "UNIT"
+    db_exam = ExamType(name=data.name, weightage=data.weightage, category=resolved_category)
     db.add(db_exam)
     await db.commit()
     await db.refresh(db_exam)

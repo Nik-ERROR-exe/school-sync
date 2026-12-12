@@ -10,6 +10,7 @@ from sqlalchemy.orm import selectinload
 from app.api.deps import require_admin
 from app.database import get_db
 from app.models.result_scheme import GradeBand, GradingScale, ResultScheme, SchemeSubject
+from app.services.result_engine.scheme_loader import invalidate_active_scheme_cache
 from app.schemas.grading_scale import (
     GradingScaleCreate,
     GradingScaleResponse,
@@ -72,6 +73,7 @@ async def create_grading_scale(data: GradingScaleCreate, db: AsyncSession = Depe
             )
         )
     await db.commit()
+    invalidate_active_scheme_cache(db)
     return await _load_scale(db, scale.id)
 
 
@@ -105,6 +107,7 @@ async def update_grading_scale(
                 )
             )
     await db.commit()
+    invalidate_active_scheme_cache(db)
     return await _load_scale(db, scale.id)
 
 

@@ -60,7 +60,7 @@ subjects:
       - { code: AKARIKH, label: Akarikh, max_marks: 60 }
       - { code: ORAL, label: Oral, max_marks: 10 }
       - { code: WRITTEN, label: Written, max_marks: 30 }
-  - name: Environmental Studies
+  - name: Aaplya Sabhovtaalche Jag
     kind: SCORED
     counts_in_total: true
     counts_in_pass: true
@@ -70,7 +70,7 @@ subjects:
       - { code: AKARIKH, label: Akarikh, max_marks: 60 }
       - { code: ORAL, label: Oral, max_marks: 10 }
       - { code: WRITTEN, label: Written, max_marks: 30 }
-  - name: Drawing
+  - name: Kalaa
     kind: SCORED
     counts_in_total: true
     counts_in_pass: true

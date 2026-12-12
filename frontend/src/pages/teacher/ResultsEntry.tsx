@@ -1,6 +1,14 @@
-import React, { useState, useEffect, useMemo, useRef, useId } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useId, useCallback } from 'react';
 import { toast } from 'react-hot-toast';
 import api from '../../api';
+import { resultApi } from '../../api/results';
+import { getApiErrorMessage } from '../../utils/apiError';
+import { ResultComponentCell } from '../../components/ResultComponentCell';
+import {
+  formatServerCellValue,
+  makeCellKey,
+  useResultCellSaver,
+} from '../../utils/useResultCellSaver';
 import {
   Check,
   Loader2,
@@ -42,7 +50,7 @@ interface SubjectConfig {
 interface StudentSubjectData {
   subject_id: number;
   subject_name: string;
-  components: { component_code: string; marks_obtained: number | null }[];
+  components: { component_code: string; marks_obtained: number | null; mark_status?: string }[];
   marks_obtained: number | null;
   total_marks: number | null;
   percentage: number | null;
@@ -59,75 +67,10 @@ interface StudentResult {
   total_max: number;
   percentage: number | null;
   grade: string | null;
-  result_status: 'PASS' | 'FAIL' | 'INCOMPLETE';
+  result_status: 'PASS' | 'FAIL' | 'INCOMPLETE' | null;
   rank: number | null;
   subjects: StudentSubjectData[];
 }
-
-/* ─────────────────────────────────────────────────────────────────────────
-   COMPONENT INPUT CELL
-   ───────────────────────────────────────────────────────────────────────── */
-interface ComponentCellProps {
-  value: string;
-  maxMarks: number;
-  onCommit: (value: string) => void;
-}
-
-const ComponentCell: React.FC<ComponentCellProps> = ({
-  value,
-  maxMarks,
-  onCommit,
-}) => {
-  const [local, setLocal] = useState<string>(value);
-  const [focused, setFocused] = useState(false);
-
-  useEffect(() => {
-    setLocal(value);
-  }, [value]);
-
-  const handleBlur = () => {
-    setFocused(false);
-    const trimmed = local.trim();
-    if (trimmed === '') {
-      if (value !== '') onCommit('');
-      return;
-    }
-    const num = parseFloat(trimmed);
-    if (isNaN(num) || num < 0 || num > maxMarks) {
-      toast.error(`Marks must be between 0 and ${maxMarks}.`);
-      setLocal(value);
-      return;
-    }
-    if (trimmed !== value) {
-      onCommit(trimmed);
-    }
-  };
-
-  return (
-    <input
-      type="number"
-      value={local}
-      onChange={(e) => setLocal(e.target.value)}
-      onFocus={() => setFocused(true)}
-      onBlur={handleBlur}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-      }}
-      min={0}
-      max={maxMarks}
-      aria-label="Enter mark"
-      className={`
-        w-14 md:w-16 px-1.5 py-1 text-xs font-semibold text-center rounded-lg border
-        transition-all duration-150 outline-hidden font-body
-        ${
-          focused
-            ? 'border-[#1769FF] dark:border-[#3B82F6] ring-2 ring-[#1769FF]/20 dark:ring-[#3B82F6]/25 bg-white dark:bg-[#161D29] text-[#0F172A] dark:text-[#F8FAFC]'
-            : 'border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#121A27] text-[#0F172A] dark:text-[#F8FAFC] hover:border-blue-400/60 dark:hover:border-blue-500/60'
-        }
-      `}
-    />
-  );
-};
 
 /* ─────────────────────────────────────────────────────────────────────────
    CUSTOM ACCESSIBLE DROPDOWN
@@ -345,8 +288,8 @@ const ResultsEntry: React.FC = () => {
   const [examTypes, setExamTypes] = useState<ExamType[]>([]);
   const [subjects, setSubjects] = useState<SubjectConfig[]>([]);
   const [students, setStudents] = useState<StudentResult[]>([]);
+  const [showPassFail, setShowPassFail] = useState<boolean>(true);
   const [marks, setMarks] = useState<Record<string, string>>({});
-  const [resultIds, setResultIds] = useState<Record<string, number | null>>({});
   const [loading, setLoading] = useState(false);
   const [selectedClass, setSelectedClass] = useState<number | ''>('');
   const [selectedExam, setSelectedExam] = useState<number | ''>('');
@@ -357,8 +300,8 @@ const ResultsEntry: React.FC = () => {
       try {
         const response = await api.get('/teacher/classes/my-classes');
         setClasses(response.data);
-      } catch {
-        toast.error('Failed to load classes');
+      } catch (error) {
+        toast.error(getApiErrorMessage(error, 'Failed to load classes'));
       }
     };
     fetchClasses();
@@ -370,8 +313,8 @@ const ResultsEntry: React.FC = () => {
       try {
         const response = await api.get('/teacher/exam-types');
         setExamTypes(response.data);
-      } catch {
-        toast.error('Failed to load exam types');
+      } catch (error) {
+        toast.error(getApiErrorMessage(error, 'Failed to load exam types'));
       }
     };
     fetchExamTypes();
@@ -388,28 +331,25 @@ const ResultsEntry: React.FC = () => {
 
     setStudents(studentList);
     setSubjects(subjectList);
+    setShowPassFail(data.show_pass_fail !== false);
 
     const newMarks: Record<string, string> = {};
-    const newResultIds: Record<string, number | null> = {};
 
     for (const student of studentList) {
       for (const subj of student.subjects || []) {
-        const rKey = `${student.student_id}_${subj.subject_id}`;
-        newResultIds[rKey] = subj.result_id ?? null;
-
         const comps = subj.components || [];
         for (const comp of comps) {
-          if (comp.marks_obtained !== null && comp.marks_obtained !== undefined) {
+          const displayVal = formatServerCellValue(comp);
+          if (displayVal !== '') {
             newMarks[
               `${student.student_id}_${subj.subject_id}_${comp.component_code}`
-            ] = String(comp.marks_obtained);
+            ] = displayVal;
           }
         }
       }
     }
 
     setMarks(newMarks);
-    setResultIds(newResultIds);
   };
 
   // Load results when class and exam are selected
@@ -417,8 +357,8 @@ const ResultsEntry: React.FC = () => {
     if (!selectedClass || !selectedExam) {
       setStudents([]);
       setSubjects([]);
+      setShowPassFail(true);
       setMarks({});
-      setResultIds({});
       return;
     }
 
@@ -426,8 +366,8 @@ const ResultsEntry: React.FC = () => {
       setLoading(true);
       try {
         await reloadResults();
-      } catch {
-        toast.error('Failed to load results');
+      } catch (error) {
+        toast.error(getApiErrorMessage(error, 'Failed to load results'));
         setStudents([]);
         setSubjects([]);
       } finally {
@@ -442,63 +382,28 @@ const ResultsEntry: React.FC = () => {
     [subjects]
   );
 
-  const handleComponentCommit = async (
-    studentId: number,
-    subject: SubjectConfig,
-    changedCode: string,
-    newValue: string
-  ) => {
-    const markKey = `${studentId}_${subject.id}_${changedCode}`;
-    const previous = marks[markKey] ?? '';
-    const resultKey = `${studentId}_${subject.id}`;
-    const existingId = resultIds[resultKey] ?? null;
+  const fetchOverallTeacher = useCallback(async (classId: number, examTypeId: number) => {
+    const response = await api.get(`/teacher/results/class/${classId}/exam/${examTypeId}`);
+    return (response.data?.students || []) as StudentResult[];
+  }, []);
 
-    // Optimistic update
-    setMarks((prev) => ({ ...prev, [markKey]: newValue }));
-
-    // Build full components array for this student+subject, merged with
-    // the just-committed value.
-    const components: { component_code: string; marks_obtained: number }[] = [];
-    for (const c of subject.components) {
-      const k = `${studentId}_${subject.id}_${c.component_code}`;
-      const raw = c.component_code === changedCode ? newValue : marks[k] ?? '';
-      const trimmed = String(raw).trim();
-      if (trimmed === '') continue;
-      const n = parseFloat(trimmed);
-      if (isNaN(n)) continue;
-      components.push({ component_code: c.component_code, marks_obtained: n });
-    }
-
-    if (components.length === 0) {
-      return;
-    }
-
-    try {
-      const response = await api.post('/teacher/results/', {
-        results: [
-          {
-            student_id: studentId,
-            subject_id: subject.id,
-            exam_type_id: selectedExam,
-            components,
-          },
-        ],
-      });
-      const created = response.data?.[0];
-      if (created && created.id !== existingId) {
-        setResultIds((prev) => ({ ...prev, [resultKey]: created.id }));
-      }
-      await reloadResults();
-    } catch (error: any) {
-      toast.error(
-        error.response?.data?.detail ||
-          error.response?.data?.detail?.message ||
-          'Failed to save mark'
-      );
-      // Revert local state
-      setMarks((prev) => ({ ...prev, [markKey]: previous }));
-    }
-  };
+  const {
+    cellStatuses,
+    cellErrors,
+    commitCell,
+    retryCell,
+    setCellValidationError,
+    onCellFocus,
+    onCellBlur,
+  } = useResultCellSaver<StudentResult>({
+    selectedClass,
+    selectedExam,
+    marks,
+    setMarks,
+    setStudents,
+    patchCell: resultApi.patchTeacherCell,
+    fetchOverall: fetchOverallTeacher,
+  });
 
   const currentClassObj = classes.find((c) => c.id === selectedClass);
   const currentExamObj = examTypes.find((e) => e.id === selectedExam);
@@ -691,12 +596,14 @@ const ResultsEntry: React.FC = () => {
                   >
                     Grade
                   </th>
-                  <th
-                    rowSpan={2}
-                    className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-24 border-r border-[#E2E8F0] dark:border-[#253044]"
-                  >
-                    Result
-                  </th>
+                  {showPassFail && (
+                    <th
+                      rowSpan={2}
+                      className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-24 border-r border-[#E2E8F0] dark:border-[#253044]"
+                    >
+                      Result
+                    </th>
+                  )}
                   <th
                     rowSpan={2}
                     className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-16"
@@ -773,22 +680,32 @@ const ResultsEntry: React.FC = () => {
                       return (
                         <React.Fragment key={subj.id}>
                           {subj.components.map((c) => {
-                            const key = `${student.student_id}_${subj.id}_${c.component_code}`;
+                            const key = makeCellKey(student.student_id, subj.id, c.component_code);
                             return (
                               <td
                                 key={`${subj.id}-${c.component_code}`}
                                 className="px-1.5 py-1.5 text-center border-r border-[#E2E8F0] dark:border-[#253044]"
                               >
-                                <ComponentCell
+                                <ResultComponentCell
                                   value={marks[key] ?? ''}
                                   maxMarks={c.max_marks}
+                                  status={cellStatuses[key]}
+                                  errorMessage={cellErrors[key]}
+                                  onCellFocus={() => onCellFocus(key)}
+                                  onCellBlur={() => onCellBlur(key)}
                                   onCommit={(val) =>
-                                    handleComponentCommit(
+                                    commitCell(
                                       student.student_id,
-                                      subj,
+                                      subj.id,
                                       c.component_code,
                                       val
                                     )
+                                  }
+                                  onValidationError={(typed, msg) =>
+                                    setCellValidationError(key, typed, msg)
+                                  }
+                                  onRetry={() =>
+                                    retryCell(student.student_id, subj.id, c.component_code)
                                   }
                                 />
                               </td>
@@ -826,19 +743,25 @@ const ResultsEntry: React.FC = () => {
                     <td className="px-3 py-2 text-center text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] border-r border-[#E2E8F0] dark:border-[#253044]">
                       {student.grade ?? '—'}
                     </td>
-                    <td className="px-3 py-2 text-center text-xs font-bold border-r border-[#E2E8F0] dark:border-[#253044]">
-                      <span
-                        className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md text-xs font-bold border ${
-                          student.result_status === 'PASS'
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60'
-                            : student.result_status === 'FAIL'
-                            ? 'bg-red-100 text-red-800 border-red-200 dark:bg-red-950/70 dark:text-red-300 dark:border-red-900/60'
-                            : 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60'
-                        }`}
-                      >
-                        {student.result_status}
-                      </span>
-                    </td>
+                    {showPassFail && (
+                      <td className="px-3 py-2 text-center text-xs font-bold border-r border-[#E2E8F0] dark:border-[#253044]">
+                        {student.result_status ? (
+                          <span
+                            className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md text-xs font-bold border ${
+                              student.result_status === 'PASS'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60'
+                                : student.result_status === 'FAIL'
+                                ? 'bg-red-100 text-red-800 border-red-200 dark:bg-red-950/70 dark:text-red-300 dark:border-red-900/60'
+                                : 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60'
+                            }`}
+                          >
+                            {student.result_status}
+                          </span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                    )}
                     <td className="px-3 py-2 text-center text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] font-heading">
                       {student.rank !== null && student.rank !== undefined ? student.rank : '—'}
                     </td>

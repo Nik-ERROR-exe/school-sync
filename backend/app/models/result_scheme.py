@@ -205,6 +205,9 @@ class SchemeExam(Base):
     is_final: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
+    show_pass_fail: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
     component_filter: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     subject_filter: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     grade_scale_id: Mapped[Optional[int]] = mapped_column(

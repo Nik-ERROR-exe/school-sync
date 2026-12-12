@@ -8,8 +8,10 @@ from app.models.teacher import Teacher
 from app.models.school_class import SchoolClass
 from app.models.subject import Subject
 from app.models.teacher_class import TeacherClass
+from app.core.date_utils import get_current_academic_year
 from app.models.teacher_class_subject import TeacherClassSubject
-from app.models.subject_exam_component import SubjectExamComponent
+from app.services.result_engine.scheme_loader import load_active_scheme, subject_code_sort_key
+from app.services.result_service import resolve_exam_components_batch
 
 router = APIRouter(
     prefix="/teacher/subjects",
@@ -72,28 +74,55 @@ async def get_teacher_subjects_by_class(
     if not subject_ids:
         return []
 
-    subjects = (await db.scalars(
+    subjects = list((await db.scalars(
         select(Subject)
         .where(Subject.id.in_(subject_ids))
-        .order_by(Subject.subject_name)
-    )).all()
+    )).all())
 
-    # 3. If exam_type_id is provided, look up configured components for this
-    #    class's standard (class_name)
+    # 3. Order subjects by active rulebook display_order (falling back to main-first)
+    #    and resolve configured components if exam_type_id is provided.
     comps_by_subject: dict[int, list] = {}
-    class_name = None
-    if exam_type_id:
-        school_class = await db.get(SchoolClass, class_id)
-        if school_class:
-            class_name = school_class.class_name
-            stmt = select(SubjectExamComponent).where(
-                SubjectExamComponent.class_name == class_name,
-                SubjectExamComponent.exam_type_id == exam_type_id,
-                SubjectExamComponent.subject_id.in_(subject_ids)
-            ).order_by(SubjectExamComponent.display_order, SubjectExamComponent.id)
-            comps = (await db.scalars(stmt)).all()
-            for c in comps:
-                comps_by_subject.setdefault(c.subject_id, []).append(c)
+    school_class = await db.get(SchoolClass, class_id)
+    scheme_order_map: dict[int, int] = {}
+    exam_is_configured = False
+    if school_class:
+        academic_year = get_current_academic_year()
+        active_scheme = await load_active_scheme(db, school_class.class_name, academic_year)
+        if active_scheme is not None:
+            scheme_order_map = {
+                ss.subject_id: idx for idx, ss in enumerate(active_scheme.subjects)
+            }
+            if exam_type_id:
+                ex_cfg = next(
+                    (e for e in active_scheme.exams if e.exam_type_id == exam_type_id),
+                    None,
+                )
+                exam_is_configured = bool(
+                    ex_cfg is not None and any(ex_cfg.components_by_subject.values())
+                )
+        if exam_type_id:
+            by_key, _ = await resolve_exam_components_batch(
+                db,
+                [school_class.class_name],
+                academic_year,
+                subject_ids,
+                [exam_type_id],
+            )
+            for sid in subject_ids:
+                resolved = by_key.get((school_class.class_name, sid, exam_type_id), [])
+                if resolved:
+                    comps_by_subject[sid] = resolved
+
+    subjects.sort(
+        key=lambda s: (
+            0 if s.id in scheme_order_map else 1,
+            scheme_order_map.get(s.id, 0),
+            subject_code_sort_key(s.code, s.id),
+        )
+    )
+
+    if exam_is_configured:
+        subjects = [s for s in subjects if s.id in comps_by_subject]
 
     response = []
     for s in subjects:

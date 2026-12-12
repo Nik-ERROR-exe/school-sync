@@ -16,4 +16,7 @@ async def get_exam_types(
 ):
     result = await db.execute(select(ExamType).order_by(ExamType.id))
     exam_types = result.scalars().all()
-    return [{"id": e.id, "name": e.name, "weightage": float(e.weightage)} for e in exam_types]
+    return [
+        {"id": e.id, "name": e.name, "weightage": float(e.weightage), "category": e.category}
+        for e in exam_types
+    ]

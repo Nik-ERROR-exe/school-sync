@@ -159,7 +159,9 @@ def generate_results_excel(payload: dict) -> BytesIO:
     )
 
     leading_cols = 2
-    trailing_cols = 4
+    show_pass_fail = bool(payload.get("show_pass_fail", True))
+    trailing_labels = ["Total", "%", "Grade", "Result"] if show_pass_fail else ["Total", "%", "Grade"]
+    trailing_cols = len(trailing_labels)
     subject_col_counts = [len(s.get("components") or []) + 1 for s in subjects]
     total_cols = leading_cols + sum(subject_col_counts) + trailing_cols
     last_col_letter = get_column_letter(total_cols)
@@ -200,7 +202,7 @@ def generate_results_excel(payload: dict) -> BytesIO:
             ws.merge_cells(start_row=row_group, start_column=col, end_row=row_group, end_column=col + span - 1)
         col += span
 
-    for i, label in enumerate(["Total", "%", "Grade", "Result"]):
+    for i, label in enumerate(trailing_labels):
         ws.cell(row=row_group, column=trailing_start + i, value=label)
         ws.merge_cells(start_row=row_group, start_column=trailing_start + i, end_row=row_sub, end_column=trailing_start + i)
 
@@ -248,7 +250,8 @@ def generate_results_excel(payload: dict) -> BytesIO:
         ws.cell(row=r, column=trailing_start + 0, value=stu.get("grand_total") if stu.get("grand_total") is not None else "")
         ws.cell(row=r, column=trailing_start + 1, value=stu.get("percentage") if stu.get("percentage") is not None else "")
         ws.cell(row=r, column=trailing_start + 2, value=stu.get("grade") or "")
-        ws.cell(row=r, column=trailing_start + 3, value=stu.get("result_status") or "")
+        if show_pass_fail:
+            ws.cell(row=r, column=trailing_start + 3, value=stu.get("result_status") or "")
 
         for c in range(1, total_cols + 1):
             cell = ws.cell(row=r, column=c)
@@ -278,7 +281,8 @@ def generate_results_excel(payload: dict) -> BytesIO:
     ws.column_dimensions[get_column_letter(trailing_start)].width = 12
     ws.column_dimensions[get_column_letter(trailing_start + 1)].width = 10
     ws.column_dimensions[get_column_letter(trailing_start + 2)].width = 10
-    ws.column_dimensions[get_column_letter(trailing_start + 3)].width = 10
+    if show_pass_fail:
+        ws.column_dimensions[get_column_letter(trailing_start + 3)].width = 10
 
     ws.freeze_panes = f"C{row_sub + 1}"
 

@@ -5,11 +5,12 @@ immutable dataclasses for the pure result engine, cached per request (session).
 """
 from __future__ import annotations
 
-from typing import Optional
+from weakref import WeakKeyDictionary
+from typing import Any, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.models.result_scheme import (
     GradingScale,
@@ -27,6 +28,129 @@ from .engine import (
 )
 from .grading import GradeBand, GradingScaleConfig
 from .rounding import RoundingMode, to_decimal
+
+
+MAIN_CODE_ORDER: dict[str, int] = {
+    "MAR": 1,
+    "HIN": 2,
+    "SAN": 3,
+    "ENG": 4,
+    "MATH": 5,
+    "PRAB": 6,
+    "ASJ": 7,
+    "SCI": 8,
+    "S-SCI": 9,
+}
+ACTIVITY_CODE_ORDER: dict[str, int] = {
+    "KALAA": 10,
+    "DRAW": 11,
+    "KARY": 12,
+    "SHAR": 13,
+}
+
+
+def _norm_exam_name(name: Optional[str]) -> str:
+    return " ".join((name or "").strip().lower().split())
+
+
+_EXPLICIT_UNIT_NAMES = {
+    "unit test",
+    "unit test 1",
+    "unit test 2",
+    "unit test i",
+    "unit test ii",
+    "ut 1",
+    "ut 2",
+    "ut1",
+    "ut2",
+}
+_EXPLICIT_NON_UNIT_NAMES = {
+    "semester 1",
+    "semester 2",
+    "sem 1",
+    "sem 2",
+    "sem i",
+    "sem ii",
+    "semester i",
+    "semester ii",
+    "annual",
+    "final",
+    "term 1",
+    "term 2",
+    "half yearly",
+    "prelim",
+}
+
+
+def is_unit_exam_type(name: Optional[str], category: Optional[str] = None) -> bool:
+    """Detect Unit Test exams primarily by normalized name, falling back to category='UNIT'."""
+    norm = _norm_exam_name(name)
+    if norm in _EXPLICIT_UNIT_NAMES or "unit test" in norm or norm.startswith("ut "):
+        return True
+    if norm in _EXPLICIT_NON_UNIT_NAMES or "semester" in norm:
+        return False
+    return (category or "").strip().upper() == "UNIT"
+
+
+def subject_code_sort_key(code: Optional[str], subject_id: int) -> tuple[int, int]:
+    """Canonical subject ordering: main subjects first, then activity subjects, then rest by ID."""
+    cu = (code or "").strip().upper()
+    if cu in MAIN_CODE_ORDER:
+        rank = MAIN_CODE_ORDER[cu]
+    elif cu in ACTIVITY_CODE_ORDER:
+        rank = ACTIVITY_CODE_ORDER[cu]
+    else:
+        rank = 100
+    return (rank, subject_id)
+
+
+def sort_scheme_subjects_read_time(subjects: list[SchemeSubject]) -> list[SchemeSubject]:
+    """Sort SchemeSubject rows by explicit display_order, or main-first if 0/all-equal."""
+    if not subjects:
+        return []
+    distinct_orders = {ss.display_order for ss in subjects}
+    if len(distinct_orders) <= 1 or all(ss.display_order == 0 for ss in subjects):
+        return sorted(
+            subjects,
+            key=lambda ss: subject_code_sort_key(
+                ss.subject.code if ss.subject else None, ss.subject_id
+            ),
+        )
+    return sorted(
+        subjects,
+        key=lambda ss: (
+            ss.display_order if ss.display_order > 0 else 999999,
+            subject_code_sort_key(ss.subject.code if ss.subject else None, ss.subject_id),
+        ),
+    )
+
+
+# Process-level cache keyed by SQLAlchemy Engine/sync_engine so isolated test DBs
+# never collide, invalidated whenever a scheme is activated or modified.
+_ACTIVE_SCHEME_CACHE: WeakKeyDictionary[Any, dict[tuple[str, str], Optional[SchemeConfig]]] = (
+    WeakKeyDictionary()
+)
+
+
+def invalidate_active_scheme_cache(db: Optional[AsyncSession] = None) -> None:
+    if db is not None:
+        db.info.pop("_result_scheme_cache", None)
+        bind = db.get_bind()
+        if bind is not None:
+            _ACTIVE_SCHEME_CACHE.pop(bind, None)
+            return
+    _ACTIVE_SCHEME_CACHE.clear()
+
+
+def _get_engine_cache(db: AsyncSession) -> Optional[dict[tuple[str, str], Optional[SchemeConfig]]]:
+    bind = db.get_bind()
+    if bind is None:
+        return None
+    cache = _ACTIVE_SCHEME_CACHE.get(bind)
+    if cache is None:
+        cache = {}
+        _ACTIVE_SCHEME_CACHE[bind] = cache
+    return cache
 
 
 def _to_scale_config(scale: Optional[GradingScale]) -> Optional[GradingScaleConfig]:
@@ -55,9 +179,11 @@ def _to_scheme_config(scheme: ResultScheme) -> SchemeConfig:
     overall_scale = _to_scale_config(scheme.overall_scale)
     rounding_mode = RoundingMode(scheme.rounding_mode)
 
+    ordered_subjects = sort_scheme_subjects_read_time(list(scheme.subjects))
     subject_configs: list[SubjectConfig] = []
-    for ss in sorted(scheme.subjects, key=lambda x: (x.display_order, x.id)):
+    for idx, ss in enumerate(ordered_subjects, start=1):
         subj_scale = _to_scale_config(ss.grade_scale) or overall_scale
+        eff_order = ss.display_order if len({s.display_order for s in scheme.subjects}) > 1 and ss.display_order > 0 else idx
         subject_configs.append(
             SubjectConfig(
                 subject_id=ss.subject_id,
@@ -72,7 +198,7 @@ def _to_scheme_config(scheme: ResultScheme) -> SchemeConfig:
                 grade_scale=subj_scale,
                 rounding_mode=rounding_mode,
                 decimal_places=scheme.percent_decimals,
-                display_order=ss.display_order,
+                display_order=eff_order,
             )
         )
 
@@ -125,6 +251,7 @@ def _to_scheme_config(scheme: ResultScheme) -> SchemeConfig:
                     else None
                 ),
                 is_final=bool(se.is_final),
+                show_pass_fail=bool(getattr(se, "show_pass_fail", True)),
                 component_filter=(
                     tuple(p.strip() for p in se.component_filter.split(",") if p.strip())
                     if se.component_filter
@@ -181,17 +308,22 @@ async def load_active_scheme(
     if key in req_cache:
         return req_cache[key]
 
+    eng_cache = _get_engine_cache(db) if cache is None else None
+    if eng_cache is not None and key in eng_cache:
+        req_cache[key] = eng_cache[key]
+        return eng_cache[key]
+
     stmt = (
         select(ResultScheme)
         .options(
-            selectinload(ResultScheme.overall_scale).selectinload(GradingScale.bands),
-            selectinload(ResultScheme.subjects).selectinload(SchemeSubject.subject),
+            joinedload(ResultScheme.overall_scale).selectinload(GradingScale.bands),
+            selectinload(ResultScheme.subjects).joinedload(SchemeSubject.subject),
             selectinload(ResultScheme.subjects)
-            .selectinload(SchemeSubject.grade_scale)
+            .joinedload(SchemeSubject.grade_scale)
             .selectinload(GradingScale.bands),
-            selectinload(ResultScheme.exams).selectinload(SchemeExam.exam_type),
+            selectinload(ResultScheme.exams).joinedload(SchemeExam.exam_type),
             selectinload(ResultScheme.exams)
-            .selectinload(SchemeExam.grade_scale)
+            .joinedload(SchemeExam.grade_scale)
             .selectinload(GradingScale.bands),
             selectinload(ResultScheme.exams).selectinload(SchemeExam.sources),
             selectinload(ResultScheme.exams).selectinload(SchemeExam.components),
@@ -205,4 +337,6 @@ async def load_active_scheme(
     scheme = (await db.scalars(stmt)).first()
     config = _to_scheme_config(scheme) if scheme is not None else None
     req_cache[key] = config
+    if eng_cache is not None and config is not None:
+        eng_cache[key] = config
     return config

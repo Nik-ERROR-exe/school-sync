@@ -1,10 +1,57 @@
 import api from '../api';
+export { getApiErrorMessage } from '../utils/apiError';
 
 export interface ExamType {
   id: number;
   name: string;
   weightage: number;
+  category?: 'UNIT' | 'SEMESTER' | string;
 }
+
+export const isUnitExam = (
+  exam: { name?: string | null; category?: string | null } | string
+): boolean => {
+  const name = typeof exam === 'string' ? exam : exam.name || '';
+  const category = typeof exam === 'string' ? undefined : exam.category;
+  const norm = name.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (
+    [
+      'unit test',
+      'unit test 1',
+      'unit test 2',
+      'unit test i',
+      'unit test ii',
+      'ut 1',
+      'ut 2',
+      'ut1',
+      'ut2',
+    ].includes(norm) ||
+    norm.includes('unit test') ||
+    norm.startsWith('ut ')
+  ) {
+    return true;
+  }
+  if (
+    [
+      'semester 1',
+      'semester 2',
+      'sem 1',
+      'sem 2',
+      'sem i',
+      'sem ii',
+      'semester i',
+      'semester ii',
+      'annual',
+      'final',
+      'term 1',
+      'term 2',
+    ].includes(norm) ||
+    norm.includes('semester')
+  ) {
+    return false;
+  }
+  return (category || '').trim().toUpperCase() === 'UNIT';
+};
 
 export interface Subject {
   id: number;
@@ -52,7 +99,7 @@ export interface StudentResultResponse {
   subjects: {
     subject_id: number;
     subject_name: string;
-    components: { component_code: string; marks_obtained: number | null }[];
+    components: { component_code: string; marks_obtained: number | null; mark_status?: string }[];
     marks_obtained: number | null;
     total_marks: number | null;
     percentage: number | null;
@@ -62,7 +109,57 @@ export interface StudentResultResponse {
   }[];
 }
 
+export interface ResultCellPatchPayload {
+  student_id: number;
+  subject_id: number;
+  exam_type_id: number;
+  component_code: string;
+  marks_obtained: number | null;
+  mark_status?: 'ENTERED' | 'ABSENT' | 'EXEMPT' | 'NOT_ENTERED';
+}
+
+export interface ResultCellSubjectDTO {
+  student_id: number;
+  subject_id: number;
+  subject_name: string;
+  components: {
+    component_code: string;
+    marks_obtained: number | null;
+    mark_status: string;
+  }[];
+  marks_obtained: number | null;
+  total_marks: number | null;
+  percentage: number | null;
+  grade: string | null;
+  status: string | null;
+  result_id: number | null;
+}
+
 export const resultApi = {
+  patchAdminCell: async (
+    payload: ResultCellPatchPayload
+  ): Promise<ResultCellSubjectDTO> => {
+    const response = await api.patch('/admin/results/cell', payload);
+    return response.data;
+  },
+
+  patchTeacherCell: async (
+    payload: ResultCellPatchPayload
+  ): Promise<ResultCellSubjectDTO> => {
+    const response = await api.patch('/teacher/results/cell', payload);
+    return response.data;
+  },
+
+  // Create exam type (admin)
+  createExamType: async (
+    name: string,
+    weightage = 1.0,
+    category?: 'UNIT' | 'SEMESTER'
+  ): Promise<ExamType> => {
+    const response = await api.post('/admin/exam-types/', { name, weightage, category });
+    return response.data;
+  },
+
   // Get exam types
   getExamTypes: async (): Promise<ExamType[]> => {
     const response = await api.get('/teacher/exam-types');
@@ -246,6 +343,8 @@ export interface SchemeExamDTO {
   best_of_n?: number | null;
   subject_round_decimals?: number | null;
   subject_round_mode?: string | null;
+  is_final?: boolean;
+  show_pass_fail?: boolean;
   sources: SchemeExamSourceDTO[];
   components: SchemeComponentDTO[];
 }
@@ -259,6 +358,8 @@ export interface SchemeSubjectDTO {
   counts_in_total: boolean;
   max_marks?: number | null;
   pass_percent?: number | null;
+  pass_marks?: number | null;
+  counts_in_pass?: boolean;
   grade_scale_id?: number | null;
   display_order: number;
 }
@@ -295,6 +396,25 @@ export interface SubjectCoverageItem {
   divisions: string[];
 }
 
+export interface StandardSubjectItem {
+  subject_id: number;
+  subject_name: string;
+  code: string;
+  divisions: string[];
+}
+
+export interface FinalResultConfigPayload {
+  mode: 'SEMESTER_2_ONLY' | 'AVERAGE_SEM_1_2' | 'OTHER';
+  missing_source_policy?: 'USE_AVAILABLE' | 'TREAT_AS_ZERO' | 'BLOCK';
+  final_exam_type_id?: number | null;
+  method?: string | null;
+  normalize_to?: number | null;
+  best_of_n?: number | null;
+  subject_round_decimals?: number | null;
+  subject_round_mode?: string | null;
+  sources?: SchemeExamSourceDTO[];
+}
+
 export interface SchemeValidationDTO {
   valid: boolean;
   errors: string[];
@@ -324,6 +444,23 @@ export const gradingScalesApi = {
 };
 
 export const resultSchemesApi = {
+  standardSubjects: async (className: string): Promise<StandardSubjectItem[]> => {
+    const res = await api.get('/admin/result-schemes/standard-subjects', {
+      params: { class_name: className },
+    });
+    return res.data;
+  },
+  syncSubjects: async (id: number): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.post(`/admin/result-schemes/${id}/sync-subjects`);
+    return res.data;
+  },
+  setFinalResult: async (
+    id: number,
+    data: FinalResultConfigPayload
+  ): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.put(`/admin/result-schemes/${id}/final-result`, data);
+    return res.data;
+  },
   list: async (params?: {
     class_name?: string;
     academic_year?: string;
@@ -375,19 +512,26 @@ export const resultSchemesApi = {
   },
   replaceComponents: async (
     id: number,
-    components: (Omit<SchemeComponentDTO, 'id' | 'scheme_exam_id'> & { exam_type_id: number })[]
+    components: (Omit<SchemeComponentDTO, 'id' | 'scheme_exam_id'> & { exam_type_id: number })[],
+    examTypeId?: number
   ): Promise<ResultSchemeDetailDTO> => {
-    const res = await api.put(`/admin/result-schemes/${id}/components`, { components });
+    const res = await api.put(
+      `/admin/result-schemes/${id}/components`,
+      { components },
+      { params: examTypeId !== undefined ? { exam_type_id: examTypeId } : undefined }
+    );
     return res.data;
   },
   copyExamComponents: async (
     id: number,
     source_exam_type_id: number,
-    target_exam_type_id: number
+    target_exam_type_id: number,
+    overwrite = false
   ): Promise<ResultSchemeDetailDTO> => {
     const res = await api.post(`/admin/result-schemes/${id}/components/copy-exam`, {
       source_exam_type_id,
       target_exam_type_id,
+      overwrite,
     });
     return res.data;
   },

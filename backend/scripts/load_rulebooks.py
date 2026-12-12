@@ -45,9 +45,9 @@ SUBJECT_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
     ("work experience", "karyanubhav", "work_experience"),
     ("water safety", "jal suraksha", "ws", "w.s"),
     ("pe", "p.e", "sharirik shikshan", "physical education"),
-    ("art", "drawing", "kala"),
+    ("art", "drawing", "kala", "kalaa"),
     ("r.s.p", "rsp"),
-    ("environmental studies", "evs"),
+    ("environmental studies", "evs", "parisar abhayaas", "aaplya sabhovtaalche jag"),
     ("social science", "s science", "social.science", "sst"),
 )
 

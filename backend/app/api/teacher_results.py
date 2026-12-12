@@ -7,7 +7,12 @@ from app.api.deps import get_current_user
 from app.models.teacher import Teacher
 from app.models.teacher_class_subject import TeacherClassSubject
 from app.schemas.result import ResultResponse, ResultSubmitRequest, ResultBatchCreateWithComponents
-from app.services.result_service import compute_class_exam_results, create_result_batch_with_components
+from app.schemas.result_component import ResultCellPatchRequest, ResultCellSubjectResponse
+from app.services.result_service import (
+    compute_class_exam_results,
+    create_result_batch_with_components,
+    patch_result_cell,
+)
 
 router = APIRouter(prefix="/teacher/results", tags=["Teacher - Results"])
 
@@ -65,6 +70,16 @@ async def submit_student_results(
     return response_data
 
 
+@router.patch("/cell", response_model=ResultCellSubjectResponse)
+async def patch_single_result_cell(
+    req: ResultCellPatchRequest,
+    current_user: Teacher = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Upsert or clear a single component cell for a class/subject the teacher teaches."""
+    return await patch_result_cell(db, req, current_user.id, is_admin=False)
+
+
 @router.get("/class/{class_id}/exam/{exam_type_id}")
 async def get_results_by_class_and_exam(
     class_id: int,
@@ -106,11 +121,11 @@ async def get_results_by_class_and_exam(
     )
 
     if not teacher_subject_ids:
-        return {"students": [], "subjects": []}
+        return {"students": [], "subjects": [], "show_pass_fail": True}
 
     comp = await compute_class_exam_results(db, class_id, exam_type_id)
     if comp.school_class is None:
-        return {"students": [], "subjects": []}
+        return {"students": [], "subjects": [], "show_pass_fail": True}
 
     teacher_subjects = [s for s in comp.subjects if s.id in teacher_subject_ids]
 
@@ -138,12 +153,18 @@ async def get_results_by_class_and_exam(
             r = comp.results_lookup.get((student.id, subj.id))
             sr = comp.subject_results[(student.id, subj.id)]
             comps = comp.components_lookup.get(r.id, {}) if r else {}
+            statuses = comp.component_statuses_lookup.get(r.id, {}) if r else {}
+            all_codes = list(dict.fromkeys([*comps.keys(), *statuses.keys()]))
             student_subjects.append({
                 "subject_id": subj.id,
                 "subject_name": subj.subject_name,
                 "components": [
-                    {"component_code": code, "marks_obtained": float(val)}
-                    for code, val in comps.items()
+                    {
+                        "component_code": code,
+                        "marks_obtained": float(comps[code]) if code in comps else None,
+                        "mark_status": statuses.get(code, "ENTERED"),
+                    }
+                    for code in all_codes
                 ],
                 "marks_obtained": float(sr.marks_obtained) if sr.marks_obtained is not None else None,
                 "total_marks": float(sr.total_marks) if sr.total_marks is not None else None,
@@ -167,4 +188,4 @@ async def get_results_by_class_and_exam(
             "subjects": student_subjects,
         })
 
-    return {"students": students_list, "subjects": subject_list}
+    return {"students": students_list, "subjects": subject_list, "show_pass_fail": comp.show_pass_fail}

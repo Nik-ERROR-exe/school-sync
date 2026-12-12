@@ -14,9 +14,11 @@ from app.models.result import Result
 from app.models.student import Student
 from app.models.exam_type import ExamType
 from app.schemas.result import ResultResponse, ResultUpdate, ResultBatchCreateWithComponents
+from app.schemas.result_component import ResultCellPatchRequest, ResultCellSubjectResponse
 from app.services.result_service import (
     compute_class_exam_results,
     create_result_batch_with_components,
+    patch_result_cell,
     update_result_with_components,
 )
 from app.services.report_service import generate_results_excel
@@ -114,7 +116,7 @@ async def get_results_by_class_and_exam(
     """Returns results grouped by student for a given class and exam type asynchronously."""
     comp = await compute_class_exam_results(db, class_id, exam_type_id)
     if comp.school_class is None:
-        return {"students": [], "subjects": []}
+        return {"students": [], "subjects": [], "show_pass_fail": True}
 
     subject_list = []
     for s in comp.subjects:
@@ -140,12 +142,18 @@ async def get_results_by_class_and_exam(
             r = comp.results_lookup.get((student.id, subj.id))
             sr = comp.subject_results[(student.id, subj.id)]
             comps = comp.components_lookup.get(r.id, {}) if r else {}
+            statuses = comp.component_statuses_lookup.get(r.id, {}) if r else {}
+            all_codes = list(dict.fromkeys([*comps.keys(), *statuses.keys()]))
             student_subjects.append({
                 "subject_id": subj.id,
                 "subject_name": subj.subject_name,
                 "components": [
-                    {"component_code": code, "marks_obtained": float(val)}
-                    for code, val in comps.items()
+                    {
+                        "component_code": code,
+                        "marks_obtained": float(comps[code]) if code in comps else None,
+                        "mark_status": statuses.get(code, "ENTERED"),
+                    }
+                    for code in all_codes
                 ],
                 "marks_obtained": float(sr.marks_obtained) if sr.marks_obtained is not None else None,
                 "total_marks": float(sr.total_marks) if sr.total_marks is not None else None,
@@ -169,7 +177,17 @@ async def get_results_by_class_and_exam(
             "subjects": student_subjects,
         })
 
-    return {"students": students_list, "subjects": subject_list}
+    return {"students": students_list, "subjects": subject_list, "show_pass_fail": comp.show_pass_fail}
+
+
+@router.patch("/cell", response_model=ResultCellSubjectResponse)
+async def patch_single_result_cell(
+    req: ResultCellPatchRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: Teacher = Depends(require_admin),
+):
+    """Upsert or clear a single component cell and recompute that subject row."""
+    return await patch_result_cell(db, req, admin.id, is_admin=True)
 
 
 @router.put("/{result_id}", response_model=ResultResponse)
@@ -183,6 +201,8 @@ async def update_result(
 
     try:
         result = await update_result_with_components(db, result_id, update_data)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -273,6 +293,7 @@ async def export_results(
         "school_name": "Amarkor Vidyalaya",
         "class_display": f"{comp.school_class.class_name} - {comp.school_class.division}",
         "exam_name": exam_type.name,
+        "show_pass_fail": comp.show_pass_fail,
         "subjects": payload_subjects,
         "students": payload_students,
     }

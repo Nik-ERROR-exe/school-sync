@@ -5,13 +5,14 @@ from decimal import Decimal
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.api.deps import require_admin
 from app.core.date_utils import get_current_academic_year
 from app.database import get_db
+from app.models.exam_type import ExamType
 from app.models.result_scheme import (
     GradingScale,
     ResultScheme,
@@ -26,6 +27,7 @@ from app.models.teacher import Teacher
 from app.schemas.result_scheme import (
     BulkAddComponentRequest,
     CopyExamComponentsRequest,
+    FinalResultConfigRequest,
     ResultSchemeCreate,
     ResultSchemeDetailResponse,
     ResultSchemeSummaryResponse,
@@ -35,6 +37,7 @@ from app.schemas.result_scheme import (
     SchemeExamsReplaceRequest,
     SchemeSubjectsReplaceRequest,
     SchemeValidationResponse,
+    StandardSubjectResponse,
     TestCalculateRequest,
 )
 from app.services.result_engine import (
@@ -46,7 +49,13 @@ from app.services.result_engine import (
     compute_exam_overall,
     compute_subject,
 )
-from app.services.result_engine.scheme_loader import _to_scheme_config
+from app.services.result_engine.scheme_loader import (
+    _to_scheme_config,
+    invalidate_active_scheme_cache,
+    is_unit_exam_type,
+    sort_scheme_subjects_read_time,
+    subject_code_sort_key,
+)
 from app.services.result_service import compute_class_exam_results
 
 router = APIRouter(
@@ -119,6 +128,7 @@ def _detail_to_response(scheme: ResultScheme) -> ResultSchemeDetailResponse:
                 "subject_round_decimals": se.subject_round_decimals,
                 "subject_round_mode": se.subject_round_mode,
                 "is_final": se.is_final,
+                "show_pass_fail": bool(getattr(se, "show_pass_fail", True)),
                 "component_filter": se.component_filter,
                 "subject_filter": se.subject_filter,
                 "grade_scale_id": se.grade_scale_id,
@@ -151,7 +161,7 @@ def _detail_to_response(scheme: ResultScheme) -> ResultSchemeDetailResponse:
         activated_at=scheme.activated_at,
         overall_scale=scheme.overall_scale,
         exams=exams_out,
-        subjects=sorted(scheme.subjects, key=lambda s: (s.display_order, s.id)),
+        subjects=sort_scheme_subjects_read_time(list(scheme.subjects)),
     )
 
 
@@ -165,6 +175,144 @@ async def _next_version(db: AsyncSession, class_name: str, academic_year: str) -
         )
     ) or 0
     return int(max_ver) + 1
+
+
+_SEM1_NAMES = {"semester 1", "sem 1", "sem i", "semester i"}
+_SEM2_NAMES = {"semester 2", "sem 2", "sem ii", "semester ii"}
+_ANNUAL_NAMES = {"annual", "final"}
+
+
+def _norm_name(value: str) -> str:
+    return " ".join(value.strip().lower().split())
+
+
+def _subject_sort_key(code: str, name: str, subject_id: int) -> tuple[int, int]:
+    return subject_code_sort_key(code, subject_id)
+
+
+async def _get_standard_subjects_data(
+    db: AsyncSession, class_name: str
+) -> list[StandardSubjectResponse]:
+    classes = list(
+        (
+            await db.scalars(
+                select(SchoolClass)
+                .where(SchoolClass.class_name == class_name)
+                .order_by(SchoolClass.division)
+            )
+        ).all()
+    )
+    if not classes:
+        return []
+
+    class_ids = [c.id for c in classes]
+    div_by_class_id = {c.id: c.division for c in classes}
+
+    rows = (
+        await db.execute(
+            select(class_subjects.c.subject_id, class_subjects.c.class_id, Subject)
+            .join(Subject, Subject.id == class_subjects.c.subject_id)
+            .where(class_subjects.c.class_id.in_(class_ids))
+        )
+    ).all()
+
+    by_subject: dict[int, dict] = {}
+    for sid, cid, subj in rows:
+        entry = by_subject.get(sid)
+        if entry is None:
+            entry = {
+                "subject_id": subj.id,
+                "subject_name": subj.subject_name,
+                "code": subj.code,
+                "divisions": [],
+            }
+            by_subject[sid] = entry
+        div = div_by_class_id.get(cid)
+        if div and div not in entry["divisions"]:
+            entry["divisions"].append(div)
+
+    items = [
+        StandardSubjectResponse(
+            subject_id=v["subject_id"],
+            subject_name=v["subject_name"],
+            code=v["code"],
+            divisions=sorted(v["divisions"]),
+        )
+        for v in by_subject.values()
+    ]
+    items.sort(key=lambda item: _subject_sort_key(item.code, item.subject_name, item.subject_id))
+    return items
+
+
+async def _sync_draft_standard_subjects(db: AsyncSession, scheme: ResultScheme) -> None:
+    if scheme.status != "DRAFT":
+        return
+    std_subjects = await _get_standard_subjects_data(db, scheme.class_name)
+    std_by_id = {item.subject_id: item for item in std_subjects}
+
+    existing_rows = list(
+        (
+            await db.scalars(
+                select(SchemeSubject)
+                .options(joinedload(SchemeSubject.subject))
+                .where(SchemeSubject.scheme_id == scheme.id)
+            )
+        ).all()
+    )
+    # Fix any existing DRAFT rows whose display_order is 0 using main-first order
+    if existing_rows and any(ss.display_order == 0 for ss in existing_rows):
+        ordered_existing = sorted(
+            existing_rows,
+            key=lambda ss: (
+                ss.display_order if ss.display_order > 0 else 999999,
+                subject_code_sort_key(
+                    ss.subject.code if ss.subject else None, ss.subject_id
+                ),
+            ),
+        )
+        for idx, ss in enumerate(ordered_existing, start=1):
+            if ss.display_order == 0:
+                ss.display_order = idx
+
+    if not std_subjects:
+        return
+
+    existing_ids = {ss.subject_id for ss in existing_rows}
+    next_order = max((ss.display_order for ss in existing_rows), default=0)
+
+    ordered_std = sorted(
+        std_subjects,
+        key=lambda item: subject_code_sort_key(item.code, item.subject_id),
+    )
+    std_clean = scheme.class_name.strip()
+    is_middle_activity_std = std_clean in {"6", "7", "8"}
+    for item in ordered_std:
+        if item.subject_id in existing_ids:
+            continue
+        next_order += 1
+        code_upper = (item.code or "").strip().upper()
+        default_counts_in_pass = not (
+            is_middle_activity_std and code_upper in {"KALAA", "KARY", "SHAR", "DRAW"}
+        )
+        db.add(
+            SchemeSubject(
+                scheme_id=scheme.id,
+                subject_id=item.subject_id,
+                kind="SCORED",
+                counts_in_total=True,
+                pass_marks=None,
+                counts_in_pass=default_counts_in_pass,
+                display_order=next_order,
+            )
+        )
+
+
+@router.get("/standard-subjects", response_model=List[StandardSubjectResponse])
+async def get_standard_subjects(
+    class_name: str = Query(..., min_length=1),
+    db: AsyncSession = Depends(get_db),
+):
+    return await _get_standard_subjects_data(db, class_name)
 
 
 @router.get("/", response_model=List[ResultSchemeSummaryResponse])
@@ -215,6 +363,8 @@ async def create_result_scheme(
         created_by=admin.id,
     )
     db.add(scheme)
+    await db.flush()
+    await _sync_draft_standard_subjects(db, scheme)
     await db.commit()
     return _detail_to_response(await _load_scheme_detail(db, scheme.id))
 
@@ -271,7 +421,13 @@ async def copy_result_scheme(
     db.add(new_scheme)
     await db.flush()
 
-    for ss in src.subjects:
+    ordered_src_subjects = sorted(
+        src.subjects,
+        key=lambda ss: subject_code_sort_key(
+            ss.subject.code if ss.subject else None, ss.subject_id
+        ),
+    )
+    for idx, ss in enumerate(ordered_src_subjects, start=1):
         db.add(
             SchemeSubject(
                 scheme_id=new_scheme.id,
@@ -284,7 +440,7 @@ async def copy_result_scheme(
                 pass_marks=ss.pass_marks,
                 counts_in_pass=ss.counts_in_pass,
                 grade_scale_id=ss.grade_scale_id,
-                display_order=ss.display_order,
+                display_order=idx,
             )
         )
 
@@ -301,6 +457,7 @@ async def copy_result_scheme(
             subject_round_decimals=se.subject_round_decimals,
             subject_round_mode=se.subject_round_mode,
             is_final=se.is_final,
+            show_pass_fail=bool(getattr(se, "show_pass_fail", True)),
             component_filter=se.component_filter,
             subject_filter=se.subject_filter,
             grade_scale_id=se.grade_scale_id,
@@ -338,8 +495,228 @@ async def copy_result_scheme(
                     )
                 )
 
+    await db.flush()
+    await _sync_draft_standard_subjects(db, new_scheme)
     await db.commit()
     return _detail_to_response(await _load_scheme_detail(db, new_scheme.id))
+
+
+@router.post("/{scheme_id}/sync-subjects", response_model=ResultSchemeDetailResponse)
+async def sync_draft_scheme_subjects(
+    scheme_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    scheme = await _load_scheme_detail(db, scheme_id)
+    _ensure_draft(scheme)
+    await _sync_draft_standard_subjects(db, scheme)
+    await db.commit()
+    return _detail_to_response(await _load_scheme_detail(db, scheme.id))
+
+
+@router.put("/{scheme_id}/final-result", response_model=ResultSchemeDetailResponse)
+async def configure_final_result(
+    scheme_id: int,
+    data: FinalResultConfigRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    scheme = await _load_scheme_detail(db, scheme_id)
+    _ensure_draft(scheme)
+
+    all_exam_types = list((await db.scalars(select(ExamType).order_by(ExamType.id))).all())
+    et_by_id = {et.id: et for et in all_exam_types}
+    et_by_norm = {_norm_name(et.name): et for et in all_exam_types}
+
+    def _find_et(names: set[str]) -> Optional[ExamType]:
+        for name in names:
+            if name in et_by_norm:
+                return et_by_norm[name]
+        return None
+
+    def _find_scheme_exam(names: set[str]) -> Optional[SchemeExam]:
+        for se in scheme.exams:
+            et = et_by_id.get(se.exam_type_id)
+            if et and _norm_name(et.name) in names:
+                return se
+        return None
+
+    if data.mode == "SEMESTER_2_ONLY":
+        sem2_se = _find_scheme_exam(_SEM2_NAMES)
+        if sem2_se is None:
+            sem2_et = _find_et(_SEM2_NAMES)
+            if sem2_et is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Semester 2 exam type not found. Enable or create Semester 2 first.",
+                )
+            sem2_se = SchemeExam(
+                scheme_id=scheme.id,
+                exam_type_id=sem2_et.id,
+                kind="DIRECT",
+                display_order=max((e.display_order for e in scheme.exams), default=0) + 1,
+                is_final=False,
+            )
+            scheme.exams.append(sem2_se)
+            await db.flush()
+
+        for se in scheme.exams:
+            se.is_final = False
+        await db.flush()
+
+        derived_annual = [
+            se
+            for se in scheme.exams
+            if se.kind == "DERIVED"
+            and se.exam_type_id in et_by_id
+            and _norm_name(et_by_id[se.exam_type_id].name) in _ANNUAL_NAMES
+        ]
+        for ann in derived_annual:
+            await db.delete(ann)
+        await db.flush()
+
+        sem2_se.is_final = True
+
+    elif data.mode == "AVERAGE_SEM_1_2":
+        sem1_se = _find_scheme_exam(_SEM1_NAMES)
+        sem2_se = _find_scheme_exam(_SEM2_NAMES)
+        if sem1_se is None or sem2_se is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Semester 1 and Semester 2 must be enabled in Step 1 first.",
+            )
+
+        annual_et = _find_et(_ANNUAL_NAMES)
+        if annual_et is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Annual exam type does not exist. Create it first.",
+            )
+
+        for se in scheme.exams:
+            se.is_final = False
+        await db.flush()
+
+        annual_se = next((e for e in scheme.exams if e.exam_type_id == annual_et.id), None)
+        if annual_se is None:
+            annual_se = SchemeExam(
+                scheme_id=scheme.id,
+                exam_type_id=annual_et.id,
+                kind="DERIVED",
+                display_order=max((e.display_order for e in scheme.exams), default=0) + 1,
+                is_final=False,
+            )
+            scheme.exams.append(annual_se)
+            await db.flush()
+
+        annual_se.kind = "DERIVED"
+        annual_se.method = "AVERAGE_MARKS"
+        annual_se.normalize_to = None
+        annual_se.best_of_n = None
+        annual_se.subject_round_decimals = 0
+        annual_se.subject_round_mode = "HALF_UP"
+        annual_se.is_final = True
+        await db.flush()
+
+        await db.execute(
+            delete(SchemeExamSource).where(SchemeExamSource.derived_exam_id == annual_se.id)
+        )
+        db.add(SchemeExamSource(derived_exam_id=annual_se.id, source_exam_id=sem1_se.id))
+        db.add(SchemeExamSource(derived_exam_id=annual_se.id, source_exam_id=sem2_se.id))
+        scheme.missing_source_policy = data.missing_source_policy or "USE_AVAILABLE"
+
+    else:  # OTHER
+        for se in scheme.exams:
+            se.is_final = False
+        await db.flush()
+
+        if data.missing_source_policy is not None:
+            scheme.missing_source_policy = data.missing_source_policy
+
+        if data.method:
+            target_et = (
+                et_by_id.get(data.final_exam_type_id)
+                if data.final_exam_type_id is not None
+                else _find_et(_ANNUAL_NAMES)
+            )
+            if target_et is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Target exam type for derived final result not found.",
+                )
+            if is_unit_exam_type(target_et.name, target_et.category):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Unit test exams cannot be part of the final result.",
+                )
+            for src in data.sources:
+                src_et = et_by_id.get(src.source_exam_type_id)
+                if src_et and is_unit_exam_type(src_et.name, src_et.category):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Unit test exams cannot be part of the final result.",
+                    )
+            derived_se = next((e for e in scheme.exams if e.exam_type_id == target_et.id), None)
+            if derived_se is None:
+                derived_se = SchemeExam(
+                    scheme_id=scheme.id,
+                    exam_type_id=target_et.id,
+                    kind="DERIVED",
+                    display_order=max((e.display_order for e in scheme.exams), default=0) + 1,
+                    is_final=False,
+                )
+                scheme.exams.append(derived_se)
+                await db.flush()
+
+            derived_se.kind = "DERIVED"
+            derived_se.method = data.method
+            derived_se.normalize_to = data.normalize_to
+            derived_se.best_of_n = data.best_of_n
+            derived_se.subject_round_decimals = data.subject_round_decimals
+            derived_se.subject_round_mode = data.subject_round_mode
+            derived_se.is_final = True
+            await db.flush()
+
+            exam_by_et = {e.exam_type_id: e for e in scheme.exams}
+            await db.execute(
+                delete(SchemeExamSource).where(SchemeExamSource.derived_exam_id == derived_se.id)
+            )
+            for src in data.sources:
+                src_se = exam_by_et.get(src.source_exam_type_id)
+                if src_se is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Source exam_type_id {src.source_exam_type_id} is not in this scheme",
+                    )
+                db.add(
+                    SchemeExamSource(
+                        derived_exam_id=derived_se.id,
+                        source_exam_id=src_se.id,
+                        weight=src.weight,
+                    )
+                )
+        elif data.final_exam_type_id is not None:
+            target_et = et_by_id.get(data.final_exam_type_id)
+            if target_et and is_unit_exam_type(target_et.name, target_et.category):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Unit test exams cannot be the final result exam.",
+                )
+            target_se = next(
+                (e for e in scheme.exams if e.exam_type_id == data.final_exam_type_id), None
+            )
+            if target_se is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Selected final exam_type_id is not configured in this scheme",
+                )
+            target_se.is_final = True
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Specify final_exam_type_id or derived method for OTHER mode.",
+            )
+
+    await db.commit()
+    return _detail_to_response(await _load_scheme_detail(db, scheme.id))
 
 
 @router.put("/{scheme_id}/exams", response_model=ResultSchemeDetailResponse)
@@ -351,29 +728,59 @@ async def replace_scheme_exams(
     scheme = await _load_scheme_detail(db, scheme_id)
     _ensure_draft(scheme)
 
-    scheme.exams.clear()
+    existing_by_et = {se.exam_type_id: se for se in scheme.exams}
+    desired_et_ids = {ex.exam_type_id for ex in data.exams}
+
+    # Clear is_final and sources first to avoid unique-index collisions during update.
+    for se in scheme.exams:
+        se.is_final = False
+        await db.execute(
+            delete(SchemeExamSource).where(SchemeExamSource.derived_exam_id == se.id)
+        )
+    await db.flush()
+
+    for se in list(scheme.exams):
+        if se.exam_type_id not in desired_et_ids:
+            await db.delete(se)
     await db.flush()
 
     by_exam_type: dict[int, SchemeExam] = {}
     for ex in data.exams:
-        se = SchemeExam(
-            scheme_id=scheme.id,
-            exam_type_id=ex.exam_type_id,
-            kind=ex.kind,
-            display_order=ex.display_order,
-            method=ex.method,
-            normalize_to=ex.normalize_to,
-            best_of_n=ex.best_of_n,
-            subject_round_decimals=ex.subject_round_decimals,
-            subject_round_mode=ex.subject_round_mode,
-            is_final=ex.is_final,
-            component_filter=ex.component_filter,
-            subject_filter=ex.subject_filter,
-            grade_scale_id=ex.grade_scale_id,
-            pass_marks=ex.pass_marks,
-        )
-        db.add(se)
-        await db.flush()
+        se = existing_by_et.get(ex.exam_type_id)
+        if se is not None:
+            se.kind = ex.kind
+            se.display_order = ex.display_order
+            se.method = ex.method
+            se.normalize_to = ex.normalize_to
+            se.best_of_n = ex.best_of_n
+            se.subject_round_decimals = ex.subject_round_decimals
+            se.subject_round_mode = ex.subject_round_mode
+            se.is_final = ex.is_final
+            se.show_pass_fail = ex.show_pass_fail
+            se.component_filter = ex.component_filter
+            se.subject_filter = ex.subject_filter
+            se.grade_scale_id = ex.grade_scale_id
+            se.pass_marks = ex.pass_marks
+        else:
+            se = SchemeExam(
+                scheme_id=scheme.id,
+                exam_type_id=ex.exam_type_id,
+                kind=ex.kind,
+                display_order=ex.display_order,
+                method=ex.method,
+                normalize_to=ex.normalize_to,
+                best_of_n=ex.best_of_n,
+                subject_round_decimals=ex.subject_round_decimals,
+                subject_round_mode=ex.subject_round_mode,
+                is_final=ex.is_final,
+                show_pass_fail=ex.show_pass_fail,
+                component_filter=ex.component_filter,
+                subject_filter=ex.subject_filter,
+                grade_scale_id=ex.grade_scale_id,
+                pass_marks=ex.pass_marks,
+            )
+            db.add(se)
+            await db.flush()
         by_exam_type[ex.exam_type_id] = se
 
     for ex in data.exams:
@@ -409,12 +816,13 @@ async def replace_scheme_subjects(
     await db.flush()
 
     for s in data.subjects:
+        norm_slot = s.slot_code.strip().upper() if s.slot_code and s.slot_code.strip() else None
         db.add(
             SchemeSubject(
                 scheme_id=scheme.id,
                 subject_id=s.subject_id,
                 kind=s.kind,
-                slot_code=s.slot_code,
+                slot_code=norm_slot,
                 counts_in_total=s.counts_in_total,
                 max_marks=s.max_marks,
                 pass_percent=s.pass_percent,
@@ -433,17 +841,40 @@ async def replace_scheme_subjects(
 async def replace_scheme_components(
     scheme_id: int,
     data: SchemeComponentsReplaceRequest,
+    exam_type_id: Optional[int] = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
     scheme = await _load_scheme_detail(db, scheme_id)
     _ensure_draft(scheme)
 
     exam_by_type = {e.exam_type_id: e for e in scheme.exams}
-    for se in scheme.exams:
-        se.components.clear()
-    await db.flush()
+    if exam_type_id is not None:
+        target_se = exam_by_type.get(exam_type_id)
+        if target_se is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"exam_type_id {exam_type_id} is not configured in this scheme",
+            )
+        await db.execute(
+            delete(SchemeComponent).where(SchemeComponent.scheme_exam_id == target_se.id)
+        )
+        await db.flush()
+        components_to_insert = [c for c in data.components if c.exam_type_id == exam_type_id]
+        if len(components_to_insert) != len(data.components):
+            raise HTTPException(
+                status_code=400,
+                detail=f"All components must belong to exam_type_id {exam_type_id}",
+            )
+    else:
+        exam_ids = [se.id for se in scheme.exams]
+        if exam_ids:
+            await db.execute(
+                delete(SchemeComponent).where(SchemeComponent.scheme_exam_id.in_(exam_ids))
+            )
+        await db.flush()
+        components_to_insert = list(data.components)
 
-    for c in data.components:
+    for c in components_to_insert:
         se = exam_by_type.get(c.exam_type_id)
         if se is None:
             raise HTTPException(
@@ -466,8 +897,10 @@ async def replace_scheme_components(
             )
         )
 
+    sid = scheme.id
     await db.commit()
-    return _detail_to_response(await _load_scheme_detail(db, scheme.id))
+    db.expire_all()
+    return _detail_to_response(await _load_scheme_detail(db, sid))
 
 
 @router.post("/{scheme_id}/components/copy-exam", response_model=ResultSchemeDetailResponse)
@@ -488,7 +921,14 @@ async def copy_exam_components(
             detail="Source or target exam_type_id not found in this scheme",
         )
 
-    existing_keys = {(c.subject_id, c.code) for c in tgt_exam.components}
+    if data.overwrite:
+        await db.execute(
+            delete(SchemeComponent).where(SchemeComponent.scheme_exam_id == tgt_exam.id)
+        )
+        await db.flush()
+        existing_keys: set[tuple[int, str]] = set()
+    else:
+        existing_keys = {(c.subject_id, c.code) for c in tgt_exam.components}
     for c in src_exam.components:
         if (c.subject_id, c.code) in existing_keys:
             continue
@@ -508,8 +948,10 @@ async def copy_exam_components(
             )
         )
 
+    sid = scheme.id
     await db.commit()
-    return _detail_to_response(await _load_scheme_detail(db, scheme.id))
+    db.expire_all()
+    return _detail_to_response(await _load_scheme_detail(db, sid))
 
 
 @router.post("/{scheme_id}/components/bulk", response_model=ResultSchemeDetailResponse)
@@ -640,6 +1082,25 @@ async def _run_scheme_validation(
     direct_exams = [e for e in scheme.exams if e.kind == "DIRECT"]
     derived_exams = [e for e in scheme.exams if e.kind == "DERIVED"]
     subj_by_id = {ss.subject_id: ss for ss in scheme.subjects}
+    all_exam_types = list((await db.scalars(select(ExamType))).all())
+    et_map = {et.id: et for et in all_exam_types}
+
+    final_exams = [e for e in scheme.exams if e.is_final]
+    if len(final_exams) == 0:
+        errors.append("No final result exam is selected. Choose a final result option in Step 3.")
+    elif len(final_exams) > 1:
+        errors.append("More than one exam is marked as final; exactly one final exam is required.")
+    else:
+        final_se = final_exams[0]
+        final_et = et_map.get(final_se.exam_type_id)
+        if final_et and is_unit_exam_type(final_et.name, final_et.category):
+            errors.append("Unit test exams cannot be the final result exam.")
+        if final_se.kind == "DERIVED":
+            for src in final_se.sources:
+                src_se = exam_by_id.get(src.source_exam_id)
+                src_et = et_map.get(src_se.exam_type_id) if src_se else None
+                if src_et and is_unit_exam_type(src_et.name, src_et.category):
+                    errors.append("Unit test exams cannot be part of the final result.")
 
     for de in derived_exams:
         if not de.sources:
@@ -689,6 +1150,16 @@ async def _run_scheme_validation(
             )
             if direct_exams and not has_parts:
                 errors.append(f"Scored subject '{sname}' has no parts configured in any direct exam.")
+            elif direct_exams and has_parts:
+                for de in direct_exams:
+                    de_et = et_map.get(de.exam_type_id)
+                    if de_et is None or is_unit_exam_type(de_et.name, de_et.category):
+                        continue
+                    has_in_exam = any(c.subject_id == ss.subject_id for c in de.components)
+                    if not has_in_exam:
+                        warnings.append(
+                            f"Subject '{sname}' has no parts configured in '{de_et.name}'."
+                        )
 
     for de in direct_exams:
         totals_by_subj: dict[int, Decimal] = {}
@@ -702,9 +1173,39 @@ async def _run_scheme_validation(
                 errors.append(
                     f"Subject '{sname}' part max total ({comp_sum}) exceeds subject max ({ss.max_marks})."
                 )
+            if getattr(de, "show_pass_fail", True) and ss and ss.pass_marks is not None:
+                if ss.pass_marks < Decimal("0"):
+                    errors.append(f"Subject '{sname}' pass marks cannot be negative.")
+                elif comp_sum > 0 and ss.pass_marks > comp_sum:
+                    errors.append(
+                        f"Subject '{sname}' pass marks ({ss.pass_marks}) exceed row total ({comp_sum}) in exam {de.exam_type_id}."
+                    )
             if comp_sum > 0 and comp_sum % Decimal("5") != 0:
                 warnings.append(
                     f"Subject '{sname}' has an unusual total ({comp_sum}) in exam {de.exam_type_id}."
+                )
+
+        # Validate that alternate-slot subjects share the same configured row total
+        slot_groups: dict[str, list[tuple[SchemeSubject, Decimal]]] = {}
+        for ss in scheme.subjects:
+            if not ss.counts_in_total or not ss.slot_code or not ss.slot_code.strip():
+                continue
+            slot_key = ss.slot_code.strip().upper()
+            slot_groups.setdefault(slot_key, []).append(
+                (ss, totals_by_subj.get(ss.subject_id, Decimal("0")))
+            )
+        for slot_key, entries in slot_groups.items():
+            if len(entries) < 2:
+                continue
+            distinct_totals = {tot for _, tot in entries}
+            if len(distinct_totals) > 1:
+                summary = ", ".join(
+                    f"{(ss.subject.subject_name if ss.subject else ss.subject_id)}={tot}"
+                    for ss, tot in entries
+                )
+                errors.append(
+                    f"Alternate group '{slot_key}' subjects must have the same row total "
+                    f"in exam {de.exam_type_id} ({summary})."
                 )
 
     _, cov_warnings = await _compute_subject_coverage(db, scheme)
@@ -761,7 +1262,7 @@ async def activate_result_scheme(scheme_id: int, db: AsyncSession = Depends(get_
     scheme.status = "ACTIVE"
     scheme.activated_at = datetime.utcnow()
     await db.commit()
-    db.info.pop("_result_scheme_cache", None)
+    invalidate_active_scheme_cache(db)
     return _detail_to_response(await _load_scheme_detail(db, scheme.id))
 
 
@@ -792,14 +1293,41 @@ async def test_calculate_scheme(
             counts_in_total=ss.counts_in_total,
             max_marks=ss.max_marks,
             pass_percentage=ss.pass_percentage,
+            pass_marks=ss.pass_marks,
+            counts_in_pass=ss.counts_in_pass,
             grade_scale=ss.grade_scale,
             rounding_mode=ss.rounding_mode,
             decimal_places=ss.decimal_places,
+            absent_fails_subject=ss.absent_fails_subject,
+            evaluate_pass_fail=bool(ex_cfg.show_pass_fail),
             display_order=ss.display_order,
         )
 
+    # Resolve alternate slots in test calculator (pick the slot subject with entered marks,
+    # or the first candidate in that slot so slot subjects are counted once).
+    def _has_entered_marks(ss_item: SubjectConfig) -> bool:
+        if target_exam.kind == "DERIVED":
+            for src in target_exam.sources:
+                src_ex = exam_by_id.get(src.source_exam_id)
+                if src_ex and data.marks.get(src_ex.exam_type_id, {}).get(ss_item.subject_id):
+                    return True
+            return False
+        return bool(data.marks.get(target_exam.exam_type_id, {}).get(ss_item.subject_id))
+
+    selected_for_slot: dict[str, int] = {}
+    for ss_item in cfg.subjects:
+        if not ss_item.slot_code:
+            continue
+        sk = ss_item.slot_code.strip().upper()
+        if sk not in selected_for_slot or _has_entered_marks(ss_item):
+            selected_for_slot.setdefault(sk, ss_item.subject_id)
+            if _has_entered_marks(ss_item):
+                selected_for_slot[sk] = ss_item.subject_id
+
     subj_results: list[SubjectResult] = []
     for ss in cfg.subjects:
+        if ss.slot_code and selected_for_slot.get(ss.slot_code.strip().upper()) != ss.subject_id:
+            continue
         if target_exam.kind == "DERIVED":
             source_srs = []
             for src in target_exam.sources:
@@ -836,9 +1364,10 @@ async def test_calculate_scheme(
     overall = compute_exam_overall(
         subj_results,
         ExamOverallConfig(
-            grade_scale=cfg.overall_scale,
+            grade_scale=target_exam.grade_scale or cfg.overall_scale,
             rounding_mode=cfg.rounding_mode,
             decimal_places=cfg.percent_decimals,
+            show_pass_fail=bool(target_exam.show_pass_fail),
         ),
     )
 
@@ -922,4 +1451,9 @@ async def preview_scheme_on_class(
                 ],
             }
         )
-    return {"scheme_id": scheme.id, "status": scheme.status, "students": students_out}
+    return {
+        "scheme_id": scheme.id,
+        "status": scheme.status,
+        "show_pass_fail": comp.show_pass_fail,
+        "students": students_out,
+    }

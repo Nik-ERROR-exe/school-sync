@@ -52,7 +52,7 @@ subjects:
       - { code: AKARIKH, label: Akarikh, max_marks: 70 }
       - { code: ORAL, label: Oral, max_marks: 10 }
       - { code: WRITTEN, label: Written, max_marks: 20 }
-  - name: Drawing
+  - name: Kalaa
     kind: SCORED
     counts_in_total: true
     counts_in_pass: true

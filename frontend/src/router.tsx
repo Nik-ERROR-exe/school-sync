@@ -21,6 +21,25 @@ import ClassSubjectMapping from './pages/admin/ClassSubjectMapping';
 import SubjectMaxMarks from './pages/admin/SubjectMaxMarks';
 import Profile from './pages/teacher/Profile';
 import ResultsEntry from './pages/teacher/ResultsEntry'; // Teacher's result entry page
+import ResultErrorBoundary from './components/ResultErrorBoundary';
+
+const ResultsPage = () => (
+  <ResultErrorBoundary>
+    <Results />
+  </ResultErrorBoundary>
+);
+
+const ResultsEntryPage = () => (
+  <ResultErrorBoundary>
+    <ResultsEntry />
+  </ResultErrorBoundary>
+);
+
+const SubjectMaxMarksPage = () => (
+  <ResultErrorBoundary>
+    <SubjectMaxMarks />
+  </ResultErrorBoundary>
+);
 
 // Root Route
 const Root = () => {
@@ -110,14 +129,14 @@ const dashboardHomeRoute = createRoute({
 const resultsRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/admin/results',
-  component: Results, // This should be the Admin Results Review page
+  component: ResultsPage, // This should be the Admin Results Review page
 });
 
 // TEACHER: Results Entry
 const resultsEntryRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/teacher/results-entry',
-  component: ResultsEntry, // Teacher's result entry page
+  component: ResultsEntryPage, // Teacher's result entry page
 });
 
 const timetableRoute = createRoute({
@@ -196,13 +215,13 @@ const classSubjectMappingRoute = createRoute({
 const subjectMaxMarksRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/admin/subject-max-marks',
-  component: SubjectMaxMarks,
+  component: SubjectMaxMarksPage,
 });
 
 const resultSchemesRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/admin/result-schemes',
-  component: SubjectMaxMarks,
+  component: SubjectMaxMarksPage,
 });
 
 // Build route tree
