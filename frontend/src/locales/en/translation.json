@@ -193,5 +193,48 @@
     "validate": "Validate scheme",
     "activate": "Activate scheme",
     "back_to_list": "All versions"
+  },
+  "delegations": {
+    "nav_title": "Task Delegations",
+    "sidebar_group": "Delegated tasks",
+    "title": "Task Delegations",
+    "subtitle": "Temporarily delegate individual management modules to active teachers and revoke access at any time.",
+    "rule_banner": "Each module can have at most one active holder. Delegated teachers keep their normal teacher features; permissions are checked on every request.",
+    "col_module": "Module",
+    "col_holder": "Current Holder",
+    "col_assigned_at": "Assigned Date",
+    "col_delegate_to": "Assign / Change Teacher",
+    "unassigned": "Not delegated",
+    "select_teacher_placeholder": "Select active teacher...",
+    "select_teacher_required": "Please select an active teacher first.",
+    "btn_assign": "Assign",
+    "btn_change": "Change",
+    "btn_revoke": "Revoke",
+    "btn_confirm_revoke": "Confirm Revoke",
+    "revoke_confirm_title": "Revoke Module Delegation",
+    "revoke_confirm_desc": "Revoke access to \"{{module}}\"? The teacher will immediately lose access to this management module.",
+    "assign_success": "Delegated \"{{module}}\" to {{teacher}}.",
+    "revoke_success": "Revoked delegation for \"{{module}}\".",
+    "error_conflict": "This module already has a conflicting active delegation. List refreshed.",
+    "error_forbidden": "Only administrators can manage task delegations.",
+    "error_assign": "Failed to assign delegation.",
+    "error_revoke": "Failed to revoke delegation.",
+    "load_error": "Failed to load task delegations.",
+    "modules": {
+      "TEACHERS": { "label": "Teachers", "desc": "Approve pending teachers, manage staff & assignments" },
+      "STUDENTS": { "label": "Students", "desc": "Manage student registry and bulk imports" },
+      "CLASSES": { "label": "Classes", "desc": "Create and remove class-division records" },
+      "CLASS_TEACHERS": { "label": "Class Teachers", "desc": "Assign class teachers to divisions" },
+      "SUBJECTS": { "label": "Subjects & Mapping", "desc": "Manage subjects and class-subject mappings" },
+      "PROMOTION": { "label": "Student Promotion", "desc": "Preview and execute annual student promotion" },
+      "RULEBOOKS": { "label": "Result Rulebooks", "desc": "Configure result schemes, grading scales & exam types" },
+      "RESULTS_REVIEW": { "label": "Results Review", "desc": "Review, override, and export class results" },
+      "TIMETABLE": { "label": "Timetable", "desc": "Configure settings, requirements, and generate timetables" },
+      "SUBSTITUTE": { "label": "Substitute Management", "desc": "Assign substitute teachers for absent staff" }
+    }
+  },
+  "promotion_extra": {
+    "confirm_type_label": "Type PROMOTE to confirm",
+    "confirm_type_error": "Please type PROMOTE to confirm."
   }
 }
