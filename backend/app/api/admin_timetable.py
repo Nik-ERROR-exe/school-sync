@@ -8,7 +8,8 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
-from app.api.deps import require_admin
+from app.api.deps import require_module
+from app.core.modules import ModuleKey
 from app.schemas.timetable import (
     TimetableGenerateRequest,
     TimetableResponse,
@@ -42,7 +43,7 @@ from app.services.timetable_report_service import (
 router = APIRouter(
     prefix="/admin/timetable",
     tags=["Admin - Timetable Management"],
-    dependencies=[Depends(require_admin)]
+    dependencies=[Depends(require_module(ModuleKey.TIMETABLE))]
 )
 
 
