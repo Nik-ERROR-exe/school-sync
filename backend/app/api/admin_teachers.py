@@ -3,7 +3,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
 from typing import List
 from app.database import get_db
-from app.api.deps import require_admin
+from app.api.deps import require_any_module, require_module
+from app.core.modules import ModuleKey
 from app.schemas.teacher import TeacherCreate, TeacherUpdate, TeacherResponse
 from app.schemas.teacher_class_subject import TeacherClassSubjectBatchCreate, TeacherClassSubjectResponse
 from app.models.teacher import Teacher
@@ -11,18 +12,33 @@ from app.models.subject import Subject
 from app.models.teacher_class_subject import TeacherClassSubject
 from app.models.school_class import SchoolClass
 from app.core.security import get_password_hash
-from app.core.exceptions import ResourceNotFoundException, ConflictException
+from app.core.exceptions import ResourceNotFoundException, ConflictException, ForbiddenException
 
 router = APIRouter(
     prefix="/admin/teachers",
     tags=["Admin - Teacher Management"],
-    dependencies=[Depends(require_admin)]
 )
 
 
+def _check_delegate_target(current_user: Teacher, target: Teacher, *, block_self: bool = True) -> None:
+    if current_user.role == "ADMIN":
+        return
+    if target.role == "ADMIN":
+        raise ForbiddenException("Delegates cannot modify ADMIN accounts")
+    if block_self and target.id == current_user.id:
+        raise ForbiddenException("Delegates cannot modify their own account")
+
+
 @router.post("/", response_model=TeacherResponse, status_code=status.HTTP_201_CREATED)
-async def create_teacher(data: TeacherCreate, db: AsyncSession = Depends(get_db)):
+async def create_teacher(
+    data: TeacherCreate,
+    current_user: Teacher = Depends(require_module(ModuleKey.TEACHERS)),
+    db: AsyncSession = Depends(get_db),
+):
     """Create a new teacher asynchronously."""
+    if current_user.role != "ADMIN" and data.role != "TEACHER":
+        raise ForbiddenException("Delegates cannot create ADMIN accounts")
+
     result = await db.execute(
         select(Teacher).where(
             (Teacher.teacher_id == data.teacher_id) | (Teacher.email == data.email)
@@ -47,23 +63,31 @@ async def create_teacher(data: TeacherCreate, db: AsyncSession = Depends(get_db)
     return db_teacher
 
 
-@router.get("/pending", response_model=List[TeacherResponse])
+@router.get(
+    "/pending",
+    response_model=List[TeacherResponse],
+    dependencies=[Depends(require_module(ModuleKey.TEACHERS))],
+)
 async def list_pending_teachers(db: AsyncSession = Depends(get_db)):
     """List pending teacher approvals asynchronously."""
     result = await db.execute(
-        select(Teacher).where(Teacher.status == "PENDING").order_by(Teacher.name)
+        select(Teacher).where(Teacher.status == "PENDING", Teacher.role == "TEACHER").order_by(Teacher.name)
     )
     return list(result.scalars().all())
 
 
 @router.put("/{id}/approve", response_model=TeacherResponse)
-async def approve_teacher(id: int, db: AsyncSession = Depends(get_db)):
+async def approve_teacher(
+    id: int,
+    current_user: Teacher = Depends(require_module(ModuleKey.TEACHERS)),
+    db: AsyncSession = Depends(get_db),
+):
     """Approve a pending teacher registration."""
-    res = await db.execute(
-        select(Teacher).where(Teacher.id == id, Teacher.status == "PENDING")
-    )
+    res = await db.execute(select(Teacher).where(Teacher.id == id))
     teacher = res.scalars().first()
-    if not teacher:
+    if teacher and current_user.role != "ADMIN" and teacher.role == "ADMIN":
+        raise ForbiddenException("Delegates cannot modify ADMIN accounts")
+    if not teacher or teacher.status != "PENDING" or teacher.role != "TEACHER":
         raise ResourceNotFoundException("Pending Teacher", str(id))
     
     id_res = await db.execute(
@@ -90,13 +114,17 @@ async def approve_teacher(id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.put("/{id}/reject", response_model=TeacherResponse)
-async def reject_teacher(id: int, db: AsyncSession = Depends(get_db)):
+async def reject_teacher(
+    id: int,
+    current_user: Teacher = Depends(require_module(ModuleKey.TEACHERS)),
+    db: AsyncSession = Depends(get_db),
+):
     """Reject a pending teacher registration."""
-    res = await db.execute(
-        select(Teacher).where(Teacher.id == id, Teacher.status == "PENDING")
-    )
+    res = await db.execute(select(Teacher).where(Teacher.id == id))
     teacher = res.scalars().first()
-    if not teacher:
+    if teacher and current_user.role != "ADMIN" and teacher.role == "ADMIN":
+        raise ForbiddenException("Delegates cannot modify ADMIN accounts")
+    if not teacher or teacher.status != "PENDING" or teacher.role != "TEACHER":
         raise ResourceNotFoundException("Pending Teacher", str(id))
     teacher.status = "INACTIVE"
     await db.commit()
@@ -105,12 +133,17 @@ async def reject_teacher(id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.put("/{id}/activate", response_model=TeacherResponse)
-async def activate_teacher(id: int, db: AsyncSession = Depends(get_db)):
+async def activate_teacher(
+    id: int,
+    current_user: Teacher = Depends(require_module(ModuleKey.TEACHERS)),
+    db: AsyncSession = Depends(get_db),
+):
     """Activate an inactive teacher."""
     res = await db.execute(select(Teacher).where(Teacher.id == id))
     teacher = res.scalars().first()
     if not teacher:
         raise ResourceNotFoundException("Teacher", str(id))
+    _check_delegate_target(current_user, teacher)
     teacher.status = "ACTIVE"
     await db.commit()
     await db.refresh(teacher)
@@ -118,26 +151,48 @@ async def activate_teacher(id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.put("/{id}/deactivate", response_model=TeacherResponse)
-async def deactivate_teacher(id: int, db: AsyncSession = Depends(get_db)):
+async def deactivate_teacher(
+    id: int,
+    current_user: Teacher = Depends(require_module(ModuleKey.TEACHERS)),
+    db: AsyncSession = Depends(get_db),
+):
     """Deactivate an active teacher."""
     res = await db.execute(select(Teacher).where(Teacher.id == id))
     teacher = res.scalars().first()
     if not teacher:
         raise ResourceNotFoundException("Teacher", str(id))
+    _check_delegate_target(current_user, teacher)
     teacher.status = "INACTIVE"
     await db.commit()
     await db.refresh(teacher)
     return teacher
 
 
-@router.get("/", response_model=List[TeacherResponse])
+@router.get(
+    "/",
+    response_model=List[TeacherResponse],
+    dependencies=[
+        Depends(
+            require_any_module(
+                ModuleKey.TEACHERS,
+                ModuleKey.CLASS_TEACHERS,
+                ModuleKey.TIMETABLE,
+                ModuleKey.SUBSTITUTE,
+            )
+        )
+    ],
+)
 async def list_teachers(db: AsyncSession = Depends(get_db)):
     """List all teachers ordered by name."""
     res = await db.execute(select(Teacher).order_by(Teacher.name))
     return list(res.scalars().all())
 
 
-@router.get("/{id}", response_model=TeacherResponse)
+@router.get(
+    "/{id}",
+    response_model=TeacherResponse,
+    dependencies=[Depends(require_module(ModuleKey.TEACHERS))],
+)
 async def get_teacher(id: int, db: AsyncSession = Depends(get_db)):
     """Get teacher details by ID."""
     res = await db.execute(select(Teacher).where(Teacher.id == id))
@@ -148,12 +203,20 @@ async def get_teacher(id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.put("/{id}", response_model=TeacherResponse)
-async def update_teacher(id: int, data: TeacherUpdate, db: AsyncSession = Depends(get_db)):
+async def update_teacher(
+    id: int,
+    data: TeacherUpdate,
+    current_user: Teacher = Depends(require_module(ModuleKey.TEACHERS)),
+    db: AsyncSession = Depends(get_db),
+):
     """Update teacher details."""
     res = await db.execute(select(Teacher).where(Teacher.id == id))
     teacher = res.scalars().first()
     if not teacher:
         raise ResourceNotFoundException("Teacher", str(id))
+    _check_delegate_target(current_user, teacher)
+    if current_user.role != "ADMIN" and data.role is not None and data.role != teacher.role:
+        raise ForbiddenException("Delegates cannot change user roles")
     
     if data.email:
         chk = await db.execute(
@@ -179,19 +242,28 @@ async def update_teacher(id: int, data: TeacherUpdate, db: AsyncSession = Depend
 
 
 @router.delete("/{id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_teacher(id: int, db: AsyncSession = Depends(get_db)):
+async def delete_teacher(
+    id: int,
+    current_user: Teacher = Depends(require_module(ModuleKey.TEACHERS)),
+    db: AsyncSession = Depends(get_db),
+):
     """Delete a teacher by ID."""
     res = await db.execute(select(Teacher).where(Teacher.id == id))
     teacher = res.scalars().first()
     if not teacher:
         raise ResourceNotFoundException("Teacher", str(id))
+    _check_delegate_target(current_user, teacher)
     await db.delete(teacher)
     await db.commit()
     return None
 
 
 # ---------- Three-Way Class-Subject Management ----------
-@router.get("/{teacher_id}/class-subjects", response_model=List[TeacherClassSubjectResponse])
+@router.get(
+    "/{teacher_id}/class-subjects",
+    response_model=List[TeacherClassSubjectResponse],
+    dependencies=[Depends(require_module(ModuleKey.TEACHERS))],
+)
 async def get_teacher_class_subjects(teacher_id: int, db: AsyncSession = Depends(get_db)):
     """Get three-way class-subject mappings for a teacher."""
     res = await db.execute(select(Teacher).where(Teacher.id == teacher_id))
@@ -252,6 +324,7 @@ async def get_teacher_class_subjects(teacher_id: int, db: AsyncSession = Depends
 async def set_teacher_class_subjects(
     teacher_id: int,
     body: TeacherClassSubjectBatchCreate,
+    current_user: Teacher = Depends(require_module(ModuleKey.TEACHERS)),
     db: AsyncSession = Depends(get_db)
 ):
     """Replace all three-way class-subject assignments for a teacher."""
@@ -259,6 +332,7 @@ async def set_teacher_class_subjects(
     teacher = res.scalars().first()
     if not teacher:
         raise ResourceNotFoundException("Teacher", str(teacher_id))
+    _check_delegate_target(current_user, teacher)
 
     # Deduplicate assignments
     unique = {}
