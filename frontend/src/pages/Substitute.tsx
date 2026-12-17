@@ -27,8 +27,8 @@ import { sortClasses } from '../utils/classSorter';
 
 const Substitute: React.FC = () => {
   const { t } = useTranslation();
-  const { user } = useAuth();
-  const isAdmin = user?.role === 'ADMIN';
+  const { user, can } = useAuth();
+  const isAdmin = can('SUBSTITUTE');
 
   // Data
   const [teachers, setTeachers] = useState<{ id: number; name: string; email?: string }[]>([]);
@@ -64,11 +64,11 @@ const Substitute: React.FC = () => {
   const loadInitialData = useCallback(async (showToast = false) => {
     try {
       setIsRefreshing(true);
-      const isUserAdmin = user?.role === 'ADMIN';
+      const isUserAdmin = can('SUBSTITUTE');
       const teacherPromise = isUserAdmin
         ? teacherApi.getTeachers().then((res: any) => res.data || res)
         : Promise.resolve([]);
-      const assignmentsPromise = SubstituteService.getAssignments(user?.role);
+      const assignmentsPromise = SubstituteService.getAssignments(isUserAdmin ? 'ADMIN' : user?.role);
       const [teacherData, assignments] = await Promise.all([
         teacherPromise,
         assignmentsPromise,
@@ -85,7 +85,7 @@ const Substitute: React.FC = () => {
     } finally {
       setIsRefreshing(false);
     }
-  }, [user]);
+  }, [user, can]);
 
   useEffect(() => {
     loadInitialData();
