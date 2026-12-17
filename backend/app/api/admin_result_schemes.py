@@ -9,7 +9,8 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
-from app.api.deps import require_admin
+from app.api.deps import require_module
+from app.core.modules import ModuleKey
 from app.core.date_utils import get_current_academic_year
 from app.database import get_db
 from app.models.exam_type import ExamType
@@ -61,7 +62,7 @@ from app.services.result_service import compute_class_exam_results
 router = APIRouter(
     prefix="/admin/result-schemes",
     tags=["Admin - Result Schemes"],
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_module(ModuleKey.RULEBOOKS))],
 )
 
 # Tracks scheme IDs exercised via test-calculate in this process for validation warnings.
@@ -340,7 +341,7 @@ async def list_result_schemes(
 @router.post("/", response_model=ResultSchemeDetailResponse, status_code=status.HTTP_201_CREATED)
 async def create_result_scheme(
     data: ResultSchemeCreate,
-    admin: Teacher = Depends(require_admin),
+    admin: Teacher = Depends(require_module(ModuleKey.RULEBOOKS)),
     db: AsyncSession = Depends(get_db),
 ):
     acad_year = data.academic_year or get_current_academic_year()
@@ -392,7 +393,7 @@ async def update_result_scheme(
 async def copy_result_scheme(
     scheme_id: int,
     data: Optional[SchemeCopyRequest] = None,
-    admin: Teacher = Depends(require_admin),
+    admin: Teacher = Depends(require_module(ModuleKey.RULEBOOKS)),
     db: AsyncSession = Depends(get_db),
 ):
     src = await _load_scheme_detail(db, scheme_id)
