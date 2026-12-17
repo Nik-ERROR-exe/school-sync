@@ -22,6 +22,7 @@ from app.models.result_scheme import (
     SchemeComponent,
     StudentSubjectEnrollment,
 )
+from app.models.task_delegation import TaskDelegation
 
 __all__ = [
     "Teacher",
@@ -47,5 +48,6 @@ __all__ = [
     "SchemeSubject",
     "SchemeComponent",
     "StudentSubjectEnrollment",
+    "TaskDelegation",
 ]
 
