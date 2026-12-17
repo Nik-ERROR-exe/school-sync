@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useRouterState } from '@tanstack/react-router';
 import { useTranslation } from 'react-i18next';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, type ModuleKey } from '../context/AuthContext';
 import api from '../api';
 import schoolLogo from '../assets/school_logo.png';
 import {
@@ -21,6 +21,7 @@ import {
   BookCheck,
   Settings,
   UserCheck,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface NavItem {
@@ -28,6 +29,7 @@ interface NavItem {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   roles: string[];
+  moduleKey?: ModuleKey;
   isPendingTarget?: boolean;
 }
 
@@ -38,7 +40,7 @@ interface NavSection {
 
 const Sidebar: React.FC = () => {
   const { t } = useTranslation();
-  const { user, logout } = useAuth();
+  const { user, can, logout } = useAuth();
   const routerState = useRouterState();
   const [isOpen, setIsOpen] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
@@ -54,9 +56,10 @@ const Sidebar: React.FC = () => {
     setIsOpen(false);
   }, [routerState.location.pathname]);
 
-  // Fetch pending count for admin
+  // Fetch pending count for admin or TEACHERS delegate
+  const canViewPendingTeachers = user?.role === 'ADMIN' || can('TEACHERS');
   useEffect(() => {
-    if (user?.role !== 'ADMIN') return;
+    if (!canViewPendingTeachers) return;
     const fetchPendingCount = async () => {
       try {
         const res = await api.get('/admin/teachers/pending');
@@ -69,7 +72,7 @@ const Sidebar: React.FC = () => {
     // Re-fetch every 60 seconds
     const interval = setInterval(fetchPendingCount, 60000);
     return () => clearInterval(interval);
-  }, [user?.role]);
+  }, [canViewPendingTeachers]);
 
   // Standalone top item
   const dashboardItem: NavItem = {
@@ -84,12 +87,13 @@ const Sidebar: React.FC = () => {
     {
       title: 'RESULT',
       items: [
-        // ADMIN: Review Results
+        // ADMIN / Delegate: Review Results
         {
           to: '/admin/results',
           label: 'Review Results',
           icon: BookCheck,
           roles: ['ADMIN'],
+          moduleKey: 'RESULTS_REVIEW',
         },
         // TEACHER: Results Entry
         {
@@ -109,12 +113,13 @@ const Sidebar: React.FC = () => {
           icon: Clock,
           roles: ['ADMIN', 'TEACHER'],
         },
-        // ADMIN: Substitute Management
+        // ADMIN / Delegate: Substitute Management
         {
           to: '/admin/substitute',
           label: 'Substitute Mgmt',
           icon: UserMinus,
           roles: ['ADMIN'],
+          moduleKey: 'SUBSTITUTE',
         },
         // TEACHER: My Substitutions
         {
@@ -128,54 +133,68 @@ const Sidebar: React.FC = () => {
     {
       title: 'MANAGE',
       items: [
-        // Admin Only: Student Management
+        // Admin / Delegate: Student Management
         {
           to: '/admin/students',
           label: 'Students',
           icon: Users,
           roles: ['ADMIN'],
+          moduleKey: 'STUDENTS',
         },
-        // Admin Only: All Teachers (carries the visual pending approval indicator dot)
+        // Admin / Delegate: All Teachers (carries the visual pending approval indicator dot)
         {
           to: '/admin/teachers',
           label: 'All Teachers',
           icon: UsersRound,
           roles: ['ADMIN'],
+          moduleKey: 'TEACHERS',
           isPendingTarget: true,
         },
-        // Admin Only: Class-Subject Mapping
+        // Admin / Delegate: Class-Subject Mapping
         {
           to: '/admin/class-subject-mapping',
           label: 'Class-Subject',
           icon: Layers,
           roles: ['ADMIN'],
+          moduleKey: 'SUBJECTS',
         },
-        // Admin Only: Result Rulebook Wizard
+        // Admin / Delegate: Result Rulebook Wizard
         {
           to: '/admin/result-schemes',
           label: t('rulebook.nav_title') || 'Result rulebooks',
           icon: Settings,
           roles: ['ADMIN'],
+          moduleKey: 'RULEBOOKS',
         },
-        // Admin Only: Class Management
+        // Admin / Delegate: Class Management
         {
           to: '/admin/class-management',
           label: 'Class Management',
           icon: GraduationCap,
           roles: ['ADMIN'],
+          moduleKey: 'CLASSES',
         },
-        // Admin Only: Class Teacher Assignment
+        // Admin / Delegate: Class Teacher Assignment
         {
           to: '/admin/class-teacher-assignment',
           label: 'Class Teachers',
           icon: UserCheck,
           roles: ['ADMIN'],
+          moduleKey: 'CLASS_TEACHERS',
         },
-        // Admin Only: Student Promotion
+        // Admin / Delegate: Student Promotion
         {
           to: '/promotion',
           label: 'Student Promotion',
           icon: ArrowUpCircle,
+          roles: ['ADMIN'],
+          moduleKey: 'PROMOTION',
+        },
+        // Admin Only: Task Delegations (never delegable)
+        {
+          to: '/admin/delegations',
+          label: t('delegations.nav_title') || 'Task Delegations',
+          icon: ShieldCheck,
           roles: ['ADMIN'],
         },
       ],
@@ -314,6 +333,30 @@ const Sidebar: React.FC = () => {
               </div>
             );
           })}
+
+          {/* 2b. Delegated tasks group (for non-admin teachers holding delegated modules) */}
+          {user && user.role !== 'ADMIN' && (() => {
+            const delegatedItems = navSections
+              .flatMap((s) => s.items)
+              .filter(
+                (item) =>
+                  !item.roles.includes(user.role) &&
+                  item.moduleKey !== undefined &&
+                  can(item.moduleKey)
+              );
+            if (delegatedItems.length === 0) return null;
+            return (
+              <div className="pt-2">
+                <div className="mx-1 mb-2 border-t border-[#E2E8F0] dark:border-[#253044]" />
+                <div className="px-3.5 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-[#94A3B8] dark:text-[#64748B] select-none">
+                  {t('delegations.sidebar_group') || 'Delegated tasks'}
+                </div>
+                <div className="space-y-0.5">
+                  {delegatedItems.map(renderNavLink)}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* 3. After the Sections: My Profile */}
           {user && profileItem.roles.includes(user.role) && (
