@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import require_admin
+from app.api.deps import get_current_user, require_admin
 from app.core.date_utils import get_current_academic_year
 from app.main import app
 from app.models.exam_type import ExamType
@@ -235,6 +235,7 @@ async def test_std6_full_example_and_counts_in_pass_rules(db: AsyncSession, asyn
     s = env["subjects"]
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         # Enter Std 6 student example marks via POST /admin/results/
         entries = [
@@ -354,6 +355,7 @@ async def test_std8_alternate_slot_division_resolution_and_validation(
     subjs = env["subjects"]
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         # Enter Sanskrit + other 8 subjects (no Hindi) for student in Div B
         entries = [
@@ -484,6 +486,7 @@ async def test_absent_and_exempt_cell_patch_and_clear_with_number(
     sci = env["subjects"]["SCI"]
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         # Science Akarik=47, Written=20, Oral=ABSENT -> total is 67 of 100
         for code, val in [("AKARIKH", 47), ("WRITTEN", 20)]:
