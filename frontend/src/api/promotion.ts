@@ -36,8 +36,11 @@ export const promotionApi = {
   },
 
   // Execute promotion
-  executePromotion: async (): Promise<PromotionResult> => {
-    const response = await api.post('/admin/promotion/execute');
+  executePromotion: async (confirm?: string): Promise<PromotionResult> => {
+    const response = await api.post(
+      '/admin/promotion/execute',
+      confirm !== undefined ? { confirm } : undefined
+    );
     return response.data;
   },
 
