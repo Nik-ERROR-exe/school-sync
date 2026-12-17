@@ -168,6 +168,7 @@ async def test_std1_active_rulebook_save_calculate_and_validation(
         ]
 
         # Part above max is rejected with a readable message
+        app.dependency_overrides[get_current_user] = lambda: admin
         bad_max = await async_client.post(
             "/api/v1/admin/results/",
             json={
@@ -309,6 +310,7 @@ async def test_std1_active_rulebook_save_calculate_and_validation(
     finally:
         app.dependency_overrides.pop(require_admin, None)
         app.dependency_overrides.pop(get_current_user, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 @pytest.mark.asyncio
@@ -346,6 +348,7 @@ async def test_legacy_only_standard_save_and_update_still_works(
     await db.commit()
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         r_post = await async_client.post(
             "/api/v1/admin/results/",
@@ -372,3 +375,4 @@ async def test_legacy_only_standard_save_and_update_still_works(
         assert r_put.json()["marks_obtained"] == 45.0
     finally:
         app.dependency_overrides.pop(require_admin, None)
+        app.dependency_overrides.pop(get_current_user, None)
