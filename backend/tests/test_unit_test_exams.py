@@ -284,7 +284,7 @@ async def test_std1_unit_test_no_pass_fail_ignored_activities_and_semester_still
     s1, s2, s3 = env["students"]
 
     app.dependency_overrides[require_admin] = lambda: admin
-    app.dependency_overrides[get_current_user] = lambda: teacher
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         marks_cases = [
             (s1.id, [10, 10, 10]),
@@ -334,6 +334,7 @@ async def test_std1_unit_test_no_pass_fail_ignored_activities_and_semester_still
         assert by_stu[s3.id]["rank"] == 3
 
         # Teacher unit exam endpoint only shows assigned subjects configured in UT1
+        app.dependency_overrides[get_current_user] = lambda: teacher
         t_subjs = await async_client.get(
             f"/api/v1/teacher/subjects/by-class/{cls.id}",
             params={"exam_type_id": ut1.id},
@@ -347,6 +348,7 @@ async def test_std1_unit_test_no_pass_fail_ignored_activities_and_semester_still
         assert [s["name"] for s in t_grid.json()["subjects"]] == ["Marathi"]
 
         # Excel export hides Result column when show_pass_fail=False
+        app.dependency_overrides[get_current_user] = lambda: admin
         xl_ut = await async_client.get(
             "/api/v1/admin/results/export",
             params={"class_id": cls.id, "exam_type_id": ut1.id, "format": "excel"},
@@ -481,6 +483,7 @@ async def test_std3_4_6_8_unit_test_calculations(
     ut1 = env["ut1"]
     stu = env["students"][0]
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         for subj, val in zip(env["mains"], marks_list):
             resp = await async_client.patch(
@@ -533,6 +536,7 @@ async def test_unconfigured_exam_keeps_not_configured_list_and_validation_rules(
     assert is_unit_exam_type("Annual", "SEMESTER") is False
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         # Unconfigured UT2 on active scheme (Add ut2 exam with 0 parts) still lists all class subjects
         se_ut2 = SchemeExam(
@@ -666,6 +670,7 @@ async def test_new_draft_version_with_unit_exams_preserves_saved_semester_result
     await db.commit()
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         # Save Semester 2 results under v1
         for subj, val in [(mar, 82), (art, 90)]:
@@ -807,6 +812,7 @@ async def test_show_pass_fail_persists_across_put_get_and_copy(
     await db.commit()
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         create_res = await async_client.post(
             "/api/v1/admin/result-schemes/",
@@ -886,6 +892,7 @@ async def test_global_subject_order_std6_copy_recompute_and_explicit_move(
     await db.commit()
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         # 1. standard-subjects returns Std 6 in MAR, HIN, ENG, MATH, SCI, S-SCI, KALAA, KARY, SHAR
         std_resp = await async_client.get(
@@ -1019,6 +1026,7 @@ async def test_unit_test_tab_save_preserves_rulebook_subject_values(
     await db.commit()
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         sch = await async_client.post(
             "/api/v1/admin/result-schemes/",
