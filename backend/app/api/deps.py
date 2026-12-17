@@ -4,6 +4,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database import get_db
 from app.models.teacher import Teacher
+from app.models.task_delegation import TaskDelegation
+from app.core.modules import ModuleKey
 from app.core.security import decode_token
 from app.core.exceptions import CredentialsException, ForbiddenException
 
@@ -52,3 +54,59 @@ async def require_active_teacher(current_user: Teacher = Depends(get_current_use
     if current_user.status != "ACTIVE":
         raise ForbiddenException("Account is not active")
     return current_user
+
+
+def require_module(module: ModuleKey):
+    """Dependency factory allowing ADMIN or an ACTIVE teacher delegated `module`."""
+    async def _dependency(
+        current_user: Teacher = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> Teacher:
+        if current_user.role == "ADMIN":
+            return current_user
+        if current_user.role != "TEACHER" or current_user.status != "ACTIVE":
+            raise ForbiddenException("Module not delegated to you")
+
+        res = await db.execute(
+            select(TaskDelegation.id)
+            .where(
+                TaskDelegation.teacher_id == current_user.id,
+                TaskDelegation.module_key == module.value,
+                TaskDelegation.revoked_at.is_(None),
+            )
+            .limit(1)
+        )
+        if res.scalar_one_or_none() is None:
+            raise ForbiddenException("Module not delegated to you")
+        return current_user
+
+    return _dependency
+
+
+def require_any_module(*keys: ModuleKey):
+    """Dependency factory allowing ADMIN or an ACTIVE teacher delegated any of `keys`."""
+    key_values = [k.value for k in keys]
+
+    async def _dependency(
+        current_user: Teacher = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> Teacher:
+        if current_user.role == "ADMIN":
+            return current_user
+        if current_user.role != "TEACHER" or current_user.status != "ACTIVE" or not key_values:
+            raise ForbiddenException("Module not delegated to you")
+
+        res = await db.execute(
+            select(TaskDelegation.id)
+            .where(
+                TaskDelegation.teacher_id == current_user.id,
+                TaskDelegation.module_key.in_(key_values),
+                TaskDelegation.revoked_at.is_(None),
+            )
+            .limit(1)
+        )
+        if res.scalar_one_or_none() is None:
+            raise ForbiddenException("Module not delegated to you")
+        return current_user
+
+    return _dependency
