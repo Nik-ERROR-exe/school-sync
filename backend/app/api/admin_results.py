@@ -8,7 +8,9 @@ from sqlalchemy.orm import joinedload
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List, Optional
 from app.database import get_db
-from app.api.deps import require_admin
+from app.api.deps import require_module
+from app.core.exceptions import ForbiddenException
+from app.core.modules import ModuleKey
 from app.models.teacher import Teacher
 from app.models.result import Result
 from app.models.student import Student
@@ -26,7 +28,7 @@ from app.services.report_service import generate_results_excel
 router = APIRouter(
     prefix="/admin/results",
     tags=["Admin - Student Results"],
-    dependencies=[Depends(require_admin)]
+    dependencies=[Depends(require_module(ModuleKey.RESULTS_REVIEW))]
 )
 
 
@@ -77,11 +79,26 @@ async def list_results(
 @router.post("/", response_model=List[ResultResponse], status_code=201)
 async def create_or_update_results(
     req: ResultBatchCreateWithComponents,
-    admin: Teacher = Depends(require_admin),
+    current_user: Teacher = Depends(require_module(ModuleKey.RESULTS_REVIEW)),
     db: AsyncSession = Depends(get_db)
 ):
-    """Create or update results directly as an admin asynchronously."""
-    results = await create_result_batch_with_components(db, req.results, admin.id, is_admin=True)
+    """Create or update results directly as an admin or delegated reviewer asynchronously."""
+    if current_user.role != "ADMIN" and req.results:
+        req_keys = {(d.student_id, d.subject_id, d.exam_type_id) for d in req.results}
+        existing_rows = (
+            await db.execute(
+                select(Result.student_id, Result.subject_id, Result.exam_type_id, Result.submitted_by_id).where(
+                    Result.student_id.in_({k[0] for k in req_keys}),
+                    Result.subject_id.in_({k[1] for k in req_keys}),
+                    Result.exam_type_id.in_({k[2] for k in req_keys}),
+                )
+            )
+        ).all()
+        for s_id, subj_id, ex_id, sub_by in existing_rows:
+            if (s_id, subj_id, ex_id) in req_keys and sub_by == current_user.id:
+                raise ForbiddenException("Cannot override or approve your own submitted result")
+
+    results = await create_result_batch_with_components(db, req.results, current_user.id, is_admin=True)
     return [
         ResultResponse(
             id=r.id,
@@ -184,19 +201,43 @@ async def get_results_by_class_and_exam(
 async def patch_single_result_cell(
     req: ResultCellPatchRequest,
     db: AsyncSession = Depends(get_db),
-    admin: Teacher = Depends(require_admin),
+    current_user: Teacher = Depends(require_module(ModuleKey.RESULTS_REVIEW)),
 ):
     """Upsert or clear a single component cell and recompute that subject row."""
-    return await patch_result_cell(db, req, admin.id, is_admin=True)
+    if current_user.role != "ADMIN":
+        existing_sub_by = (
+            await db.execute(
+                select(Result.submitted_by_id)
+                .where(
+                    Result.student_id == req.student_id,
+                    Result.subject_id == req.subject_id,
+                    Result.exam_type_id == req.exam_type_id,
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if existing_sub_by == current_user.id:
+            raise ForbiddenException("Cannot override or approve your own submitted result")
+    return await patch_result_cell(db, req, current_user.id, is_admin=True)
 
 
 @router.put("/{result_id}", response_model=ResultResponse)
 async def update_result(
     result_id: int,
     data: ResultUpdate,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    current_user: Teacher = Depends(require_module(ModuleKey.RESULTS_REVIEW)),
 ):
     """Update marks for a single result record (admin override) asynchronously."""
+    if current_user.role != "ADMIN":
+        existing_sub_by = (
+            await db.execute(
+                select(Result.submitted_by_id).where(Result.id == result_id)
+            )
+        ).scalar_one_or_none()
+        if existing_sub_by == current_user.id:
+            raise ForbiddenException("Cannot override or approve your own submitted result")
+
     update_data = data.model_dump(exclude_unset=True)
 
     try:
