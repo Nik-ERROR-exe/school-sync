@@ -1,10 +1,12 @@
 import logging
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy import func, cast, Integer, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from typing import List
+from typing import List, Optional
 from app.database import get_db
-from app.api.deps import require_admin
+from app.api.deps import require_module
+from app.core.modules import ModuleKey
 from app.models.teacher import Teacher
 from app.models.student import Student
 from app.models.school_class import SchoolClass
@@ -14,9 +16,14 @@ logger = logging.getLogger("uvicorn.error")
 
 router = APIRouter(prefix="/admin/promotion", tags=["Admin - Promotion"])
 
+
+class PromotionExecuteRequest(BaseModel):
+    confirm: Optional[str] = None
+
+
 @router.get("/summary")
 async def get_promotion_summary(
-    current_admin: Teacher = Depends(require_admin),
+    current_user: Teacher = Depends(require_module(ModuleKey.PROMOTION)),
     db: AsyncSession = Depends(get_db)
 ):
     """Return total students per standard (class), aggregated across divisions."""
@@ -33,7 +40,7 @@ async def get_promotion_summary(
 
 @router.get("/preview")
 async def get_promotion_preview(
-    current_admin: Teacher = Depends(require_admin),
+    current_user: Teacher = Depends(require_module(ModuleKey.PROMOTION)),
     db: AsyncSession = Depends(get_db)
 ):
     """Get promotion preview for all students (2 queries total, no N+1)."""
@@ -85,7 +92,8 @@ async def get_promotion_preview(
 
 @router.post("/execute")
 async def execute_promotion(
-    current_admin: Teacher = Depends(require_admin),
+    body: Optional[PromotionExecuteRequest] = Body(default=None),
+    current_user: Teacher = Depends(require_module(ModuleKey.PROMOTION)),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -95,6 +103,12 @@ async def execute_promotion(
     - Roll numbers stay the SAME if possible
     - If duplicate roll numbers exist, auto-assign new ones
     """
+    if current_user.role != "ADMIN":
+        if body is None or body.confirm != "PROMOTE":
+            raise HTTPException(
+                status_code=400,
+                detail="Confirmation required: send {\"confirm\": \"PROMOTE\"} to execute promotion.",
+            )
     
     # Step 1: Graduate Class 10 students (delete them)
     res_10 = await db.execute(select(SchoolClass.id).where(SchoolClass.class_name == "10"))
