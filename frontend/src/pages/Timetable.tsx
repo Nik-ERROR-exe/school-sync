@@ -216,16 +216,15 @@ function TeacherTimetableView({ teacherName }: TeacherViewProps) {
 
 // ─── Main Timetable Page ────────────────────────────────────────────────────
 export default function Timetable() {
-  const { user } = useAuth();
-  const isAdmin = user?.role === 'ADMIN';
-  const isTeacher = user?.role === 'TEACHER';
+  const { user, can } = useAuth();
+  const canManageTimetable = can('TIMETABLE');
 
-  // ── Teacher shortcut: render teacher view directly ──
-  if (isTeacher) {
+  // ── Teacher shortcut: render teacher view directly unless delegated TIMETABLE ──
+  if (!canManageTimetable) {
     return <TeacherTimetableView teacherName={user?.name ?? 'Teacher'} />;
   }
 
-  // ── Admin flow below ──
+  // ── Admin / TIMETABLE delegate flow below ──
   return <AdminTimetableFlow />;
 }
 
