@@ -78,6 +78,7 @@ async def test_teacher_gets_403_on_scheme_and_scale_endpoints(db: AsyncSession, 
 async def test_scheme_lifecycle_validation_copy_and_409_on_active(db: AsyncSession, async_client):
     admin, _teacher, klass, s1, s2, e1, e2, e_ann, stu = await _seed_base(db)
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         # 1. Create a grading scale with a gap (min 10 instead of 0) to test validation error
         bad_scale = await async_client.post(
@@ -309,12 +310,14 @@ async def test_scheme_lifecycle_validation_copy_and_409_on_active(db: AsyncSessi
         assert cp_std9.json()["status"] == "DRAFT"
     finally:
         app.dependency_overrides.pop(require_admin, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 @pytest.mark.asyncio
 async def test_validate_component_subset_errors(db: AsyncSession, async_client):
     admin, _teacher, _klass, s1, s2, e1, e2, e_ann, _stu = await _seed_base(db)
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         sch = (
             await async_client.post(
@@ -358,6 +361,7 @@ async def test_validate_component_subset_errors(db: AsyncSession, async_client):
         assert "greater than 0" in errs
     finally:
         app.dependency_overrides.pop(require_admin, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 async def _create_std1_4_scale(async_client):
@@ -420,6 +424,7 @@ async def test_standard_subjects_dedup_and_sync_only_draft(db: AsyncSession, asy
     await db.commit()
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         res = await async_client.get("/api/v1/admin/result-schemes/standard-subjects?class_name=1")
         assert res.status_code == 200, res.text
@@ -454,6 +459,7 @@ async def test_standard_subjects_dedup_and_sync_only_draft(db: AsyncSession, asy
         assert len(sync_res.json()["subjects"]) == 5
     finally:
         app.dependency_overrides.pop(require_admin, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 @pytest.mark.asyncio
@@ -484,6 +490,7 @@ async def test_std1_calculation_and_pass_marks(db: AsyncSession, async_client):
     await db.commit()
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         scale_id = await _create_std1_4_scale(async_client)
         sch_id = (
@@ -641,6 +648,7 @@ async def test_std1_calculation_and_pass_marks(db: AsyncSession, async_client):
         assert final_result(scheme_cfg, {1: ov_s1, 2: ov_s2}).total_obtained == Decimal("90")
     finally:
         app.dependency_overrides.pop(require_admin, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 @pytest.mark.asyncio
@@ -672,6 +680,7 @@ async def test_std3_calculation_and_grades(db: AsyncSession, async_client):
     await db.commit()
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         scale_id = await _create_std1_4_scale(async_client)
         sch_id = (
@@ -741,6 +750,7 @@ async def test_std3_calculation_and_grades(db: AsyncSession, async_client):
         ] == ["B2", "B1", "B2", "C1", "A2", "A2", "A2"]
     finally:
         app.dependency_overrides.pop(require_admin, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 @pytest.mark.asyncio
@@ -764,6 +774,7 @@ async def test_final_result_modes_and_activation_requires_final(db: AsyncSession
     await db.commit()
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         scale_id = await _create_std1_4_scale(async_client)
         sch_id = (
@@ -834,6 +845,7 @@ async def test_final_result_modes_and_activation_requires_final(db: AsyncSession
         assert act_ok.json()["status"] == "ACTIVE"
     finally:
         app.dependency_overrides.pop(require_admin, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 @pytest.mark.asyncio
@@ -862,6 +874,7 @@ async def test_save_components_round_trip_and_copy_exam(db: AsyncSession, async_
     await db.commit()
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         sch = (
             await async_client.post(
@@ -976,3 +989,4 @@ async def test_save_components_round_trip_and_copy_exam(db: AsyncSession, async_
         assert exams_by_et2[ut1.id]["components"][0]["code"] == "TOTAL"
     finally:
         app.dependency_overrides.pop(require_admin, None)
+        app.dependency_overrides.pop(get_current_user, None)
