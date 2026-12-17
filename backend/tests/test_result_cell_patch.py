@@ -239,6 +239,7 @@ async def test_cell_patch_any_order_creates_one_row_and_correct_total(
     s1, s2 = env["students"]
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         # Order 1: Akarik -> Oral -> Written
         r1 = await async_client.patch(
@@ -387,6 +388,7 @@ async def test_concurrent_patch_different_parts_keeps_all(tmp_path):
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -461,6 +463,7 @@ async def test_clear_cell_removes_only_that_part(db: AsyncSession, async_client)
     s1 = env["students"][0]
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         for code, val in [("AKARIKH", 42), ("ORAL", 9), ("WRITTEN", 17)]:
             resp = await async_client.patch(
@@ -507,6 +510,7 @@ async def test_patch_above_max_rejected_with_readable_message(
     s1 = env["students"][0]
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         ok = await async_client.patch(
             "/api/v1/admin/results/cell",
@@ -604,6 +608,7 @@ async def test_class_endpoint_returns_subjects_in_main_first_order(
     subjs = env["subjects"]
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         grid = await async_client.get(
             f"/api/v1/admin/results/class/{c3.id}/exam/{sem1.id}"
