@@ -5,7 +5,8 @@ from sqlalchemy.future import select
 from typing import List, Optional
 
 from app.database import get_db
-from app.api.deps import require_admin
+from app.api.deps import require_module
+from app.core.modules import ModuleKey
 from app.models.subject_exam_component import SubjectExamComponent
 from app.models.school_class import SchoolClass, class_subjects
 from app.models.subject import Subject
@@ -19,7 +20,7 @@ from app.schemas.subject_exam_component import (
 router = APIRouter(
     prefix="/admin/subject-exam-components",
     tags=["Admin - Subject Exam Components (Deprecated)"],
-    dependencies=[Depends(require_admin)]
+    dependencies=[Depends(require_module(ModuleKey.RULEBOOKS))]
 )
 """DEPRECATED: Use /admin/result-schemes instead. Kept for backward compatibility."""
 
