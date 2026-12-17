@@ -7,7 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import require_admin
+from app.api.deps import require_module
+from app.core.modules import ModuleKey
 from app.database import get_db
 from app.models.result_scheme import GradeBand, GradingScale, ResultScheme, SchemeSubject
 from app.services.result_engine.scheme_loader import invalidate_active_scheme_cache
@@ -20,7 +21,7 @@ from app.schemas.grading_scale import (
 router = APIRouter(
     prefix="/admin/grading-scales",
     tags=["Admin - Grading Scales"],
-    dependencies=[Depends(require_admin)],
+    dependencies=[Depends(require_module(ModuleKey.RULEBOOKS))],
 )
 
 
