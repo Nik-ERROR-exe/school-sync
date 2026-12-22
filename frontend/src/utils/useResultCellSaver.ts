@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'react-hot-toast';
-import { ResultCellPatchPayload, ResultCellSubjectDTO } from '../api/results';
+import { ResultCellGroupDTO, ResultCellPatchPayload, ResultCellSubjectDTO } from '../api/results';
 import { getApiErrorMessage } from './apiError';
 
 export type CellSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
@@ -18,6 +18,8 @@ export interface OverallStudentSummary {
 export interface GridSubjectRowLike {
   subject_id: number;
   subject_name: string;
+  kind?: 'SCORED' | 'GRADE_ONLY';
+  group_id?: number | null;
   components: { component_code: string; marks_obtained: number | null; mark_status?: string }[];
   marks_obtained: number | null;
   total_marks: number | null;
@@ -70,6 +72,7 @@ export function parseCellInputToken(raw: string): ParsedCellToken {
 
 export interface GridStudentLike extends OverallStudentSummary {
   subjects: GridSubjectRowLike[];
+  group_results?: Record<string, ResultCellGroupDTO>;
 }
 
 interface UseResultCellSaverOptions<TStudent extends GridStudentLike> {
@@ -337,12 +340,26 @@ export function useResultCellSaver<TStudent extends GridStudentLike>({
                 result_id: updatedRow.result_id,
               };
               const exists = student.subjects.some((s) => s.subject_id === subjectId);
+              const existingSubj = exists
+                ? student.subjects.find((s) => s.subject_id === subjectId)
+                : undefined;
+              const nextSubj: GridSubjectRowLike = {
+                ...normalizedSubj,
+                kind: existingSubj?.kind,
+                group_id: existingSubj?.group_id,
+              };
               const nextSubjects = exists
                 ? student.subjects.map((s) =>
-                    s.subject_id === subjectId ? normalizedSubj : s
+                    s.subject_id === subjectId ? nextSubj : s
                   )
-                : [...student.subjects, normalizedSubj];
-              return { ...student, subjects: nextSubjects };
+                : [...student.subjects, nextSubj];
+              const nextGroupResults = updatedRow.group_result
+                ? {
+                    ...(student.group_results || {}),
+                    [String(updatedRow.group_result.group_id)]: updatedRow.group_result,
+                  }
+                : student.group_results;
+              return { ...student, subjects: nextSubjects, group_results: nextGroupResults };
             })
           );
 
