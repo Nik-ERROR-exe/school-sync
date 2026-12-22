@@ -32,20 +32,24 @@ from app.services.result_engine import (
     ExamConfig,
     ExamOverallConfig,
     ExamOverallResult,
+    ExamSourceConfig,
     RankConfig,
     RoundingMode,
     SchemeConfig,
     StudentOverallEntry,
     SubjectConfig,
+    SubjectGroupConfig,
     SubjectResult,
     compute_component_subset_subject,
     compute_derived_subject,
     compute_exam_overall,
     compute_rank,
     compute_subject,
+    compute_subject_group,
     resolve_student_subjects,
     to_decimal,
 )
+from app.services.result_engine.grading import GradingScaleConfig
 from app.services.result_engine.scheme_loader import (
     _get_engine_cache,
     _to_scheme_config,
@@ -79,6 +83,8 @@ class ClassExamComputation:
     ranks: dict[int, Optional[int]]
     component_statuses_lookup: dict[int, dict[str, str]] = field(default_factory=dict)
     show_pass_fail: bool = True
+    groups: list[SubjectGroupConfig] = field(default_factory=list)
+    group_results: dict[tuple[int, int], SubjectResult] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -109,6 +115,7 @@ def _build_subject_config(
     scheme_subject: Optional[SubjectConfig] = None,
     scheme: Optional[SchemeConfig] = None,
     evaluate_pass_fail: bool = True,
+    exam_grade_scale: Optional[GradingScaleConfig] = None,
 ) -> SubjectConfig:
     comp_tuple = tuple(
         ComponentConfig(
@@ -136,10 +143,16 @@ def _build_subject_config(
             pass_percentage=scheme_subject.pass_percentage,
             pass_marks=scheme_subject.pass_marks,
             counts_in_pass=scheme_subject.counts_in_pass,
-            grade_scale=scheme_subject.grade_scale,
+            grade_scale=(
+                scheme_subject.grade_scale
+                if scheme_subject.grade_scale is not None
+                else (exam_grade_scale or (scheme.overall_scale if scheme else None))
+            ),
             rounding_mode=scheme_subject.rounding_mode,
             decimal_places=scheme_subject.decimal_places,
+            absent_fails_subject=scheme_subject.absent_fails_subject,
             evaluate_pass_fail=evaluate_pass_fail,
+            group_id=scheme_subject.group_id,
             display_order=scheme_subject.display_order,
         )
     return SubjectConfig(
@@ -147,7 +160,7 @@ def _build_subject_config(
         subject_name=subject_name,
         components=comp_tuple,
         pass_percentage=scheme.pass_percent if scheme else None,
-        grade_scale=scheme.overall_scale if scheme else None,
+        grade_scale=exam_grade_scale or (scheme.overall_scale if scheme else None),
         rounding_mode=scheme.rounding_mode if scheme else RoundingMode.HALF_UP,
         decimal_places=scheme.percent_decimals if scheme else 2,
         evaluate_pass_fail=evaluate_pass_fail,
@@ -196,6 +209,7 @@ async def resolve_exam_components_batch(
                 selectinload(ResultScheme.subjects)
                 .joinedload(SchemeSubject.grade_scale)
                 .selectinload(GradingScale.bands),
+                selectinload(ResultScheme.subject_groups),
                 selectinload(ResultScheme.exams).joinedload(SchemeExam.exam_type),
                 selectinload(ResultScheme.exams)
                 .joinedload(SchemeExam.grade_scale)
@@ -432,8 +446,13 @@ async def compute_class_exam_results(
     if scheme:
         subjects.sort(
             key=lambda s: (
+                1 if (scheme_subj_by_id.get(s.id) and scheme_subj_by_id[s.id].kind == "GRADE_ONLY") else 0,
                 scheme_order_by_id.get(s.id, 999999),
-                subject_code_sort_key(s.code, s.id),
+                subject_code_sort_key(
+                    s.code,
+                    s.id,
+                    scheme_subj_by_id[s.id].kind if s.id in scheme_subj_by_id else None,
+                ),
                 s.id,
             )
         )
@@ -479,11 +498,17 @@ async def compute_class_exam_results(
                 grade_scale=(
                     ss.grade_scale
                     if ss and ss.grade_scale is not None
-                    else (scheme.overall_scale if scheme else None)
+                    else (
+                        ex_cfg.grade_scale
+                        if ex_cfg and ex_cfg.grade_scale is not None
+                        else (scheme.overall_scale if scheme else None)
+                    )
                 ),
                 rounding_mode=scheme.rounding_mode if scheme else RoundingMode.HALF_UP,
                 decimal_places=scheme.percent_decimals if scheme else 2,
+                absent_fails_subject=ss.absent_fails_subject if ss else True,
                 evaluate_pass_fail=ex_show_pf,
+                group_id=ss.group_id if ss else None,
                 display_order=ss.display_order if ss else 0,
             )
         return _build_subject_config(
@@ -493,6 +518,7 @@ async def compute_class_exam_results(
             scheme_subject=ss,
             scheme=scheme,
             evaluate_pass_fail=ex_show_pf,
+            exam_grade_scale=ex_cfg.grade_scale if ex_cfg else None,
         )
 
     exam_show_pass_fail = bool(scheme_exam.show_pass_fail) if scheme_exam is not None else True
@@ -607,6 +633,21 @@ async def compute_class_exam_results(
         else subjects
     )
 
+    active_subj_pos = {s.id: idx for idx, s in enumerate(active_subjects)}
+    active_subj_id_set = set(active_subj_pos.keys())
+    active_groups: list[tuple[SubjectGroupConfig, list[int]]] = []
+    if scheme and scheme.subject_groups:
+        for g in scheme.subject_groups:
+            mids = [mid for mid in g.member_subject_ids if mid in active_subj_id_set]
+            if mids:
+                mids.sort(key=lambda mid: active_subj_pos[mid])
+                active_groups.append((g, mids))
+        active_groups.sort(
+            key=lambda item: (min(active_subj_pos[m] for m in item[1]), item[0].group_id)
+        )
+    grouped_member_ids = {mid for _, mids in active_groups for mid in mids}
+    group_results: dict[tuple[int, int], SubjectResult] = {}
+
     for student in all_scope_students:
         slot_reason: Optional[str] = None
         student_allowed_ids = configured_id_set
@@ -619,6 +660,8 @@ async def compute_class_exam_results(
             student_allowed_ids = {c.subject_id for c in resolved_cfgs}
 
         stu_subj_results_for_overall: list[SubjectResult] = []
+        stu_sr_by_subj: dict[int, SubjectResult] = {}
+        source_srs_by_subj: dict[int, list[tuple[ExamSourceConfig, Optional[SubjectResult]]]] = {}
         for subj in active_subjects:
             if is_subset and scheme_exam is not None and scheme_exam.sources:
                 src = scheme_exam.sources[0]
@@ -645,6 +688,7 @@ async def compute_class_exam_results(
                     sr_src = compute_subject(_extract_part_inputs(r), src_cfg) if r else None
                     source_srs.append((src, sr_src))
 
+                source_srs_by_subj[subj.id] = source_srs
                 sr = compute_derived_subject(
                     source_srs,
                     scheme_exam,
@@ -656,10 +700,67 @@ async def compute_class_exam_results(
                 r = results_by_key.get((student.id, subj.id, exam_type_id))
                 sr = compute_subject(_extract_part_inputs(r), cfg)
 
+            stu_sr_by_subj[subj.id] = sr
             if student.class_id == class_id:
                 subject_results[(student.id, subj.id)] = sr
-            if subj.id in student_allowed_ids:
+            if subj.id in student_allowed_ids and subj.id not in grouped_member_ids:
                 stu_subj_results_for_overall.append(sr)
+
+        for g, mids in active_groups:
+            student_mids = [mid for mid in mids if mid in student_allowed_ids]
+            if not student_mids:
+                continue
+            if is_derived and not is_subset and scheme_exam is not None:
+                group_source_srs: list[tuple[ExamSourceConfig, Optional[SubjectResult]]] = []
+                for src_idx, src in enumerate(scheme_exam.sources):
+                    src_member_srs = [
+                        sr_src
+                        for mid in student_mids
+                        if mid in source_srs_by_subj and src_idx < len(source_srs_by_subj[mid])
+                        for _, sr_src in [source_srs_by_subj[mid][src_idx]]
+                        if sr_src is not None
+                    ]
+                    if src_member_srs:
+                        src_grp_sr = compute_subject_group(
+                            src_member_srs,
+                            g,
+                            evaluate_pass_fail=exam_show_pass_fail,
+                            overall_scale=overall_cfg.grade_scale,
+                        )
+                        group_source_srs.append((src, src_grp_sr))
+                    else:
+                        group_source_srs.append((src, None))
+                group_subj_cfg = SubjectConfig(
+                    subject_id=-g.group_id,
+                    subject_name=g.name_en,
+                    kind="SCORED",
+                    counts_in_total=g.counts_in_total,
+                    counts_in_pass=g.counts_in_pass,
+                    pass_percentage=g.pass_percentage,
+                    pass_marks=g.pass_marks,
+                    grade_scale=g.grade_scale or overall_cfg.grade_scale,
+                    rounding_mode=g.rounding_mode,
+                    decimal_places=g.decimal_places,
+                    evaluate_pass_fail=exam_show_pass_fail,
+                    display_order=g.display_order,
+                )
+                grp_sr = compute_derived_subject(
+                    group_source_srs,
+                    scheme_exam,
+                    group_subj_cfg,
+                    missing_source_policy=scheme.missing_source_policy if scheme else "USE_AVAILABLE",
+                )
+            else:
+                member_srs = [stu_sr_by_subj[mid] for mid in student_mids if mid in stu_sr_by_subj]
+                grp_sr = compute_subject_group(
+                    member_srs,
+                    g,
+                    evaluate_pass_fail=exam_show_pass_fail,
+                    overall_scale=overall_cfg.grade_scale,
+                )
+            if student.class_id == class_id:
+                group_results[(student.id, g.group_id)] = grp_sr
+            stu_subj_results_for_overall.append(grp_sr)
 
         overall = compute_exam_overall(stu_subj_results_for_overall, overall_cfg)
         if slot_reason is not None:
@@ -709,6 +810,8 @@ async def compute_class_exam_results(
         overall_results=overall_results,
         ranks=ranks,
         show_pass_fail=exam_show_pass_fail,
+        groups=[g for g, _ in active_groups],
+        group_results=group_results,
     )
 
 
@@ -1170,6 +1273,114 @@ async def update_result_with_components(
     return db_result
 
 
+async def _compute_patch_group_result(
+    db: AsyncSession,
+    active_scheme: Optional[SchemeConfig],
+    ss_cfg: Optional[SubjectConfig],
+    student_id: int,
+    exam_type_id: int,
+    acad_year: str,
+    patched_subject_id: int,
+    patched_sr: SubjectResult,
+    evaluate_pass_fail: bool,
+) -> Optional[dict]:
+    if active_scheme is None or ss_cfg is None or ss_cfg.group_id is None:
+        return None
+    group_cfg = next(
+        (g for g in active_scheme.subject_groups if g.group_id == ss_cfg.group_id),
+        None,
+    )
+    if group_cfg is None:
+        return None
+    exam_cfg = next(
+        (ex for ex in active_scheme.exams if ex.exam_type_id == exam_type_id),
+        None,
+    )
+    member_ids = [
+        mid
+        for mid in group_cfg.member_subject_ids
+        if exam_cfg is None or not exam_cfg.components_by_subject or mid in exam_cfg.components_by_subject
+    ]
+    if patched_subject_id not in member_ids:
+        member_ids.append(patched_subject_id)
+    other_ids = [mid for mid in member_ids if mid != patched_subject_id]
+
+    sib_by_subj: dict[int, Result] = {}
+    if other_ids:
+        sib_rows = list(
+            (
+                await db.scalars(
+                    select(Result)
+                    .options(selectinload(Result.components))
+                    .where(
+                        Result.student_id == student_id,
+                        Result.subject_id.in_(other_ids),
+                        Result.exam_type_id == exam_type_id,
+                        or_(Result.academic_year == acad_year, Result.academic_year.is_(None)),
+                    )
+                    .order_by(Result.id.desc())
+                )
+            )
+            .unique()
+            .all()
+        )
+        for row in sib_rows:
+            if row.subject_id not in sib_by_subj:
+                sib_by_subj[row.subject_id] = row
+
+    subj_cfg_by_id = {s.subject_id: s for s in active_scheme.subjects}
+    member_srs: list[SubjectResult] = []
+    for mid in member_ids:
+        if mid == patched_subject_id:
+            member_srs.append(patched_sr)
+            continue
+        mem_ss = subj_cfg_by_id.get(mid)
+        comps = exam_cfg.components_by_subject.get(mid, ()) if exam_cfg else ()
+        mem_cfg = SubjectConfig(
+            subject_id=mid,
+            subject_name=mem_ss.subject_name if mem_ss else "",
+            components=comps or (mem_ss.components if mem_ss else ()),
+            kind=mem_ss.kind if mem_ss else "SCORED",
+            slot_code=mem_ss.slot_code if mem_ss else None,
+            counts_in_total=mem_ss.counts_in_total if mem_ss else True,
+            max_marks=mem_ss.max_marks if mem_ss else None,
+            pass_percentage=mem_ss.pass_percentage if mem_ss else active_scheme.pass_percent,
+            pass_marks=mem_ss.pass_marks if mem_ss else None,
+            counts_in_pass=mem_ss.counts_in_pass if mem_ss else True,
+            grade_scale=mem_ss.grade_scale if mem_ss and mem_ss.grade_scale else active_scheme.overall_scale,
+            rounding_mode=active_scheme.rounding_mode,
+            decimal_places=active_scheme.percent_decimals,
+            absent_fails_subject=False,
+            evaluate_pass_fail=evaluate_pass_fail,
+            group_id=group_cfg.group_id,
+            display_order=mem_ss.display_order if mem_ss else 0,
+        )
+        member_srs.append(compute_subject(_extract_part_inputs(sib_by_subj.get(mid)), mem_cfg))
+
+    grp_overall_scale = (
+        exam_cfg.grade_scale
+        if exam_cfg and exam_cfg.grade_scale is not None
+        else active_scheme.overall_scale
+    )
+    grp_sr = compute_subject_group(
+        member_srs,
+        group_cfg,
+        evaluate_pass_fail=evaluate_pass_fail,
+        overall_scale=grp_overall_scale,
+    )
+    return {
+        "group_id": group_cfg.group_id,
+        "code": group_cfg.code,
+        "name_en": group_cfg.name_en,
+        "name_mr": group_cfg.name_mr,
+        "marks_obtained": float(grp_sr.marks_obtained) if grp_sr.marks_obtained is not None else None,
+        "total_marks": float(grp_sr.total_marks),
+        "percentage": float(grp_sr.percentage) if grp_sr.percentage is not None else None,
+        "grade": grp_sr.grade,
+        "status": grp_sr.status,
+    }
+
+
 async def patch_result_cell(
     db: AsyncSession,
     data: ResultCellPatchRequest,
@@ -1280,14 +1491,15 @@ async def patch_result_cell(
             raise ResourceNotFoundException("Subject", str(data.subject_id))
         subject_name = subj_row.subject_name
 
-    ex_show_pf = (
+    ex_cfg = (
         next(
-            (bool(ex.show_pass_fail) for ex in active_scheme.exams if ex.exam_type_id == data.exam_type_id),
-            True,
+            (ex for ex in active_scheme.exams if ex.exam_type_id == data.exam_type_id),
+            None,
         )
         if active_scheme
-        else True
+        else None
     )
+    ex_show_pf = bool(ex_cfg.show_pass_fail) if ex_cfg is not None else True
     subj_cfg = _build_subject_config(
         data.subject_id,
         subject_name,
@@ -1295,6 +1507,7 @@ async def patch_result_cell(
         scheme_subject=ss_cfg,
         scheme=active_scheme,
         evaluate_pass_fail=ex_show_pf,
+        exam_grade_scale=ex_cfg.grade_scale if ex_cfg else None,
     )
 
     res_stmt = (
@@ -1324,6 +1537,17 @@ async def patch_result_cell(
     is_clear = m_status == "ENTERED" and data.marks_obtained is None
     if existing is None and is_clear:
         sr_empty = compute_subject({}, subj_cfg)
+        group_result = await _compute_patch_group_result(
+            db,
+            active_scheme,
+            ss_cfg,
+            data.student_id,
+            data.exam_type_id,
+            acad_year,
+            data.subject_id,
+            sr_empty,
+            ex_show_pf,
+        )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         logger.info(
             "patch_result_cell student=%s subject=%s exam=%s code=%s clear_empty elapsed_ms=%.1f",
@@ -1344,6 +1568,7 @@ async def patch_result_cell(
             "grade": None,
             "status": sr_empty.status,
             "result_id": None,
+            "group_result": group_result,
         }
 
     now = datetime.utcnow()
@@ -1416,6 +1641,17 @@ async def patch_result_cell(
     target_result.computed_at = now
 
     await db.commit()
+    group_result = await _compute_patch_group_result(
+        db,
+        active_scheme,
+        ss_cfg,
+        data.student_id,
+        data.exam_type_id,
+        acad_year,
+        data.subject_id,
+        sr,
+        ex_show_pf,
+    )
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     logger.info(
         "patch_result_cell student=%s subject=%s exam=%s code=%s elapsed_ms=%.1f",
@@ -1449,6 +1685,7 @@ async def patch_result_cell(
         "grade": sr.grade,
         "status": sr.status,
         "result_id": target_result.id,
+        "group_result": group_result,
     }
 
 
