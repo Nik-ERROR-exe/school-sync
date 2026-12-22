@@ -86,6 +86,18 @@ export interface ResultUpdate {
   total_marks?: number;
 }
 
+export interface ResultCellGroupDTO {
+  group_id: number;
+  code: string;
+  name_en: string;
+  name_mr?: string | null;
+  marks_obtained: number | null;
+  total_marks: number;
+  percentage: number | null;
+  grade: string | null;
+  status: string | null;
+}
+
 export interface StudentResultResponse {
   student_id: number;
   roll_no: string;
@@ -99,6 +111,8 @@ export interface StudentResultResponse {
   subjects: {
     subject_id: number;
     subject_name: string;
+    kind?: 'SCORED' | 'GRADE_ONLY';
+    group_id?: number | null;
     components: { component_code: string; marks_obtained: number | null; mark_status?: string }[];
     marks_obtained: number | null;
     total_marks: number | null;
@@ -107,6 +121,7 @@ export interface StudentResultResponse {
     status: string | null;
     result_id: number | null;
   }[];
+  group_results?: Record<string, ResultCellGroupDTO>;
 }
 
 export interface ResultCellPatchPayload {
@@ -133,6 +148,7 @@ export interface ResultCellSubjectDTO {
   grade: string | null;
   status: string | null;
   result_id: number | null;
+  group_result?: ResultCellGroupDTO | null;
 }
 
 export const resultApi = {
@@ -345,8 +361,22 @@ export interface SchemeExamDTO {
   subject_round_mode?: string | null;
   is_final?: boolean;
   show_pass_fail?: boolean;
+  grade_scale_id?: number | null;
   sources: SchemeExamSourceDTO[];
   components: SchemeComponentDTO[];
+}
+
+export interface SchemeSubjectGroupDTO {
+  id: number;
+  scheme_id: number;
+  code: string;
+  name_en: string;
+  name_mr?: string | null;
+  counts_in_total: boolean;
+  counts_in_pass: boolean;
+  pass_percent?: number | null;
+  pass_marks?: number | null;
+  display_order: number;
 }
 
 export interface SchemeSubjectDTO {
@@ -361,6 +391,7 @@ export interface SchemeSubjectDTO {
   pass_marks?: number | null;
   counts_in_pass?: boolean;
   grade_scale_id?: number | null;
+  group_id?: number | null;
   display_order: number;
 }
 
@@ -388,6 +419,7 @@ export interface ResultSchemeDetailDTO extends ResultSchemeSummaryDTO {
   overall_scale: GradingScaleDTO | null;
   exams: SchemeExamDTO[];
   subjects: SchemeSubjectDTO[];
+  groups?: SchemeSubjectGroupDTO[];
 }
 
 export interface SubjectCoverageItem {
@@ -480,6 +512,13 @@ export const resultSchemesApi = {
     overall_scale_id?: number | null;
   }): Promise<ResultSchemeDetailDTO> => {
     const res = await api.post('/admin/result-schemes/', data);
+    return res.data;
+  },
+  quickSetup: async (data: {
+    class_name: string;
+    academic_year?: string;
+  }): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.post('/admin/result-schemes/quick-setup', data);
     return res.data;
   },
   update: async (
@@ -579,6 +618,49 @@ export const resultSchemesApi = {
     const res = await api.get(`/admin/result-schemes/${id}/preview`, {
       params: { class_id, exam_type_id },
     });
+    return res.data;
+  },
+  createGroup: async (
+    id: number,
+    data: {
+      code: string;
+      name_en: string;
+      name_mr?: string | null;
+      counts_in_total?: boolean;
+      counts_in_pass?: boolean;
+      pass_percent?: number | null;
+      pass_marks?: number | null;
+      display_order?: number;
+      member_subject_ids?: number[];
+    }
+  ): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.post(`/admin/result-schemes/${id}/groups`, data);
+    return res.data;
+  },
+  updateGroup: async (
+    id: number,
+    groupId: number,
+    data: {
+      code?: string;
+      name_en?: string;
+      name_mr?: string | null;
+      counts_in_total?: boolean;
+      counts_in_pass?: boolean;
+      pass_percent?: number | null;
+      pass_marks?: number | null;
+      display_order?: number;
+      member_subject_ids?: number[];
+    }
+  ): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.put(`/admin/result-schemes/${id}/groups/${groupId}`, data);
+    return res.data;
+  },
+  deleteGroup: async (id: number, groupId: number): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.delete(`/admin/result-schemes/${id}/groups/${groupId}`);
+    return res.data;
+  },
+  removeSubject: async (id: number, subjectId: number): Promise<ResultSchemeDetailDTO> => {
+    const res = await api.delete(`/admin/result-schemes/${id}/subjects/${subjectId}`);
     return res.data;
   },
 };
