@@ -8,18 +8,30 @@ rounding_mode: HALF_UP
 rank_scope: SECTION
 rank_basis: PERCENT
 rank_include_failed: true
-missing_source_policy: TREAT_AS_ZERO
+missing_source_policy: USE_AVAILABLE
 
 exams:
-  - exam_type: Semester 1
+  - exam_type: Unit Test 1
     kind: DIRECT
     display_order: 1
-  - exam_type: Semester 2
+    show_pass_fail: false
+    grade_scale: STD_9_10_UNIT
+  - exam_type: Unit Test 2
     kind: DIRECT
     display_order: 2
+    show_pass_fail: false
+    grade_scale: STD_9_10_UNIT
+  - exam_type: Semester 1
+    kind: DIRECT
+    display_order: 3
+    show_pass_fail: true
+  - exam_type: Semester 2
+    kind: DIRECT
+    display_order: 4
+    show_pass_fail: true
   - exam_type: Annual
     kind: DERIVED
-    display_order: 3
+    display_order: 5
     method: AVERAGE_MARKS
     sources:
       - Semester 1
@@ -27,101 +39,193 @@ exams:
     subject_round_decimals: 0
     subject_round_mode: HALF_UP
     is_final: true
+    show_pass_fail: true
+
+groups:
+  - code: MATH
+    name_en: Mathematics
+    name_mr: गणित
+    counts_in_total: true
+    counts_in_pass: true
+    pass_marks: 35
+    display_order: 1
+  - code: SCI
+    name_en: Science
+    name_mr: विज्ञान
+    counts_in_total: true
+    counts_in_pass: true
+    pass_marks: 35
+    display_order: 2
+  - code: S-SCI
+    name_en: Social Science
+    name_mr: सामाजिक शास्त्रे
+    counts_in_total: true
+    counts_in_pass: true
+    pass_marks: 35
+    display_order: 3
 
 subjects:
   - name: Marathi
+    code: MAR
     kind: SCORED
     counts_in_total: true
     counts_in_pass: true
+    pass_marks: 35
     max_marks: 100
     display_order: 1
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
       - { code: ORAL, label: Oral, max_marks: 20 }
       - { code: WRITTEN, label: Written, max_marks: 80 }
   - name: Hindi
+    code: HIN
     kind: SCORED
     slot_code: SECOND_LANG
     counts_in_total: true
     counts_in_pass: true
+    pass_marks: 35
     max_marks: 100
     display_order: 2
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
       - { code: ORAL, label: Oral, max_marks: 20 }
       - { code: WRITTEN, label: Written, max_marks: 80 }
   - name: Sanskrit
+    code: SAN
+    optional: true
     kind: SCORED
     slot_code: SECOND_LANG
     counts_in_total: true
     counts_in_pass: true
+    pass_marks: 35
     max_marks: 100
     display_order: 3
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
       - { code: ORAL, label: Oral, max_marks: 20 }
       - { code: WRITTEN, label: Written, max_marks: 80 }
   - name: English
+    code: ENG
     kind: SCORED
     counts_in_total: true
     counts_in_pass: true
+    pass_marks: 35
     max_marks: 100
     display_order: 4
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
       - { code: ORAL, label: Oral, max_marks: 20 }
       - { code: WRITTEN, label: Written, max_marks: 80 }
-  - name: Mathematics
+  - name: Maths-1
+    code: MATH1
     kind: SCORED
+    group_code: MATH
     counts_in_total: true
     counts_in_pass: true
-    max_marks: 100
+    max_marks: 60
     display_order: 5
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
       - { code: ORAL, label: Oral, max_marks: 20 }
-      - { code: MATH_I, label: Maths I, max_marks: 40 }
-      - { code: MATH_II, label: Maths II, max_marks: 40 }
-  - name: Science
+      - { code: MATHS_I, label: Maths-1, max_marks: 40 }
+  - name: Maths-2
+    code: MATH2
     kind: SCORED
+    group_code: MATH
     counts_in_total: true
     counts_in_pass: true
-    max_marks: 100
+    max_marks: 40
     display_order: 6
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
-      - { code: ORAL, label: Oral, max_marks: 20 }
-      - { code: SCI_I, label: Sci I, max_marks: 40 }
-      - { code: SCI_II, label: Sci II, max_marks: 40 }
-  - name: Social Science
+      - { code: MATHS_II, label: Maths-2, max_marks: 40 }
+  - name: Science-1
+    code: SCI1
     kind: SCORED
+    group_code: SCI
     counts_in_total: true
     counts_in_pass: true
-    max_marks: 100
+    max_marks: 60
     display_order: 7
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
+    components:
+      - { code: ORAL, label: Oral, max_marks: 20 }
+      - { code: SCI_I, label: Science-1, max_marks: 40 }
+  - name: Science-2
+    code: SCI2
+    kind: SCORED
+    group_code: SCI
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 40
+    display_order: 8
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
+    components:
+      - { code: SCI_II, label: Science-2, max_marks: 40 }
+  - name: History
+    code: HIST
+    kind: SCORED
+    group_code: S-SCI
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 50
+    display_order: 9
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
       - { code: ORAL_HIST, label: Oral Hist, max_marks: 10 }
       - { code: HISTORY, label: History, max_marks: 40 }
+  - name: Geography
+    code: GEOG
+    kind: SCORED
+    group_code: S-SCI
+    counts_in_total: true
+    counts_in_pass: true
+    max_marks: 50
+    display_order: 10
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
+    components:
       - { code: ORAL_GEO, label: Oral Geo, max_marks: 10 }
       - { code: GEOGRAPHY, label: Geography, max_marks: 40 }
-  - name: Water Safety
+  - name: W.S.
+    code: WS
     kind: GRADE_ONLY
     counts_in_total: false
     counts_in_pass: false
     max_marks: 50
     grade_scale: STD_9_WS
-    display_order: 8
+    display_order: 11
+    unit_components: []
     components:
       - { code: TOTAL, label: Total, max_marks: 50 }
   - name: R.S.P
+    code: RSP
     kind: GRADE_ONLY
     counts_in_total: false
     counts_in_pass: false
     max_marks: 100
     grade_scale: STD_9_RSP_PE
-    display_order: 9
+    display_order: 12
+    unit_components: []
     components:
       - { code: TOTAL, label: Total, max_marks: 100 }
-  - name: Sharirik Shikshan
+  - name: P.E
+    code: PE
     kind: GRADE_ONLY
     counts_in_total: false
     counts_in_pass: false
     max_marks: 100
     grade_scale: STD_9_RSP_PE
-    display_order: 10
+    display_order: 13
+    unit_components: []
     components:
       - { code: TOTAL, label: Total, max_marks: 100 }
