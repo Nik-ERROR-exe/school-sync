@@ -25,6 +25,7 @@ from .engine import (
     ExamSourceConfig,
     SchemeConfig,
     SubjectConfig,
+    SubjectGroupConfig,
 )
 from .grading import GradeBand, GradingScaleConfig
 from .rounding import RoundingMode, to_decimal
@@ -40,12 +41,23 @@ MAIN_CODE_ORDER: dict[str, int] = {
     "ASJ": 7,
     "SCI": 8,
     "S-SCI": 9,
+    "MATH1": 10,
+    "MATH2": 11,
+    "SCI1": 12,
+    "SCI2": 13,
+    "HIST": 14,
+    "GEOG": 15,
 }
 ACTIVITY_CODE_ORDER: dict[str, int] = {
-    "KALAA": 10,
-    "DRAW": 11,
-    "KARY": 12,
-    "SHAR": 13,
+    "KALAA": 16,
+    "DRAW": 17,
+    "KARY": 18,
+    "SHAR": 19,
+}
+GRADE_ONLY_CODE_ORDER: dict[str, int] = {
+    "WS": 200,
+    "RSP": 201,
+    "PE": 202,
 }
 
 
@@ -92,10 +104,16 @@ def is_unit_exam_type(name: Optional[str], category: Optional[str] = None) -> bo
     return (category or "").strip().upper() == "UNIT"
 
 
-def subject_code_sort_key(code: Optional[str], subject_id: int) -> tuple[int, int]:
-    """Canonical subject ordering: main subjects first, then activity subjects, then rest by ID."""
+def subject_code_sort_key(
+    code: Optional[str], subject_id: int, kind: Optional[str] = None
+) -> tuple[int, int]:
+    """Canonical subject ordering: main -> grouped member mains -> activity -> rest -> grade-only."""
     cu = (code or "").strip().upper()
-    if cu in MAIN_CODE_ORDER:
+    if cu in GRADE_ONLY_CODE_ORDER:
+        rank = GRADE_ONLY_CODE_ORDER[cu]
+    elif (kind or "").upper() == "GRADE_ONLY":
+        rank = 250
+    elif cu in MAIN_CODE_ORDER:
         rank = MAIN_CODE_ORDER[cu]
     elif cu in ACTIVITY_CODE_ORDER:
         rank = ACTIVITY_CODE_ORDER[cu]
@@ -105,22 +123,43 @@ def subject_code_sort_key(code: Optional[str], subject_id: int) -> tuple[int, in
 
 
 def sort_scheme_subjects_read_time(subjects: list[SchemeSubject]) -> list[SchemeSubject]:
-    """Sort SchemeSubject rows by explicit display_order, or main-first if 0/all-equal."""
+    """Sort SchemeSubject rows by explicit display_order (grade-only last), or canonical order if 0/all-equal."""
     if not subjects:
         return []
     distinct_orders = {ss.display_order for ss in subjects}
     if len(distinct_orders) <= 1 or all(ss.display_order == 0 for ss in subjects):
-        return sorted(
+        ordered = sorted(
             subjects,
             key=lambda ss: subject_code_sort_key(
-                ss.subject.code if ss.subject else None, ss.subject_id
+                ss.subject.code if ss.subject else None, ss.subject_id, ss.kind
             ),
         )
+    else:
+        ordered = sorted(
+            subjects,
+            key=lambda ss: (
+                1 if ss.kind == "GRADE_ONLY" else 0,
+                ss.display_order if ss.display_order > 0 else 999999,
+                subject_code_sort_key(
+                    ss.subject.code if ss.subject else None, ss.subject_id, ss.kind
+                ),
+            ),
+        )
+
+    # Keep members of any subject group contiguous at the position of its first member
+    first_pos_by_group: dict[int, int] = {}
+    for idx, ss in enumerate(ordered):
+        if ss.group_id is not None and ss.group_id not in first_pos_by_group:
+            first_pos_by_group[ss.group_id] = idx
+
+    if not first_pos_by_group:
+        return ordered
+
     return sorted(
-        subjects,
+        ordered,
         key=lambda ss: (
-            ss.display_order if ss.display_order > 0 else 999999,
-            subject_code_sort_key(ss.subject.code if ss.subject else None, ss.subject_id),
+            first_pos_by_group[ss.group_id] if ss.group_id is not None else ordered.index(ss),
+            ordered.index(ss),
         ),
     )
 
@@ -181,9 +220,11 @@ def _to_scheme_config(scheme: ResultScheme) -> SchemeConfig:
 
     ordered_subjects = sort_scheme_subjects_read_time(list(scheme.subjects))
     subject_configs: list[SubjectConfig] = []
+    pos_by_subj_id: dict[int, int] = {}
     for idx, ss in enumerate(ordered_subjects, start=1):
         subj_scale = _to_scale_config(ss.grade_scale) or overall_scale
         eff_order = ss.display_order if len({s.display_order for s in scheme.subjects}) > 1 and ss.display_order > 0 else idx
+        pos_by_subj_id[ss.subject_id] = idx
         subject_configs.append(
             SubjectConfig(
                 subject_id=ss.subject_id,
@@ -198,9 +239,43 @@ def _to_scheme_config(scheme: ResultScheme) -> SchemeConfig:
                 grade_scale=subj_scale,
                 rounding_mode=rounding_mode,
                 decimal_places=scheme.percent_decimals,
+                absent_fails_subject=(ss.group_id is None),
+                group_id=ss.group_id,
                 display_order=eff_order,
             )
         )
+
+    members_by_group_id: dict[int, list[int]] = {}
+    for ss in ordered_subjects:
+        if ss.group_id is not None:
+            members_by_group_id.setdefault(ss.group_id, []).append(ss.subject_id)
+
+    group_configs: list[SubjectGroupConfig] = []
+    for sg in getattr(scheme, "subject_groups", []) or []:
+        member_ids = tuple(members_by_group_id.get(sg.id, []))
+        first_member_order = (
+            min(pos_by_subj_id[mid] for mid in member_ids)
+            if member_ids
+            else (sg.display_order or 999999)
+        )
+        group_configs.append(
+            SubjectGroupConfig(
+                group_id=sg.id,
+                code=sg.code,
+                name_en=sg.name_en,
+                name_mr=sg.name_mr,
+                counts_in_total=bool(sg.counts_in_total),
+                counts_in_pass=bool(sg.counts_in_pass),
+                pass_percentage=sg.pass_percent if sg.pass_percent is not None else scheme.pass_percent,
+                pass_marks=sg.pass_marks,
+                display_order=first_member_order,
+                member_subject_ids=member_ids,
+                grade_scale=overall_scale,
+                rounding_mode=rounding_mode,
+                decimal_places=scheme.percent_decimals,
+            )
+        )
+    group_configs.sort(key=lambda g: (g.display_order, g.group_id))
 
     exam_by_id = {e.id: e for e in scheme.exams}
     exam_configs: list[ExamConfig] = []
@@ -286,6 +361,7 @@ def _to_scheme_config(scheme: ResultScheme) -> SchemeConfig:
         missing_source_policy=scheme.missing_source_policy,
         exams=tuple(exam_configs),
         subjects=tuple(subject_configs),
+        subject_groups=tuple(group_configs),
     )
 
 
@@ -321,6 +397,7 @@ async def load_active_scheme(
             selectinload(ResultScheme.subjects)
             .joinedload(SchemeSubject.grade_scale)
             .selectinload(GradingScale.bands),
+            selectinload(ResultScheme.subject_groups),
             selectinload(ResultScheme.exams).joinedload(SchemeExam.exam_type),
             selectinload(ResultScheme.exams)
             .joinedload(SchemeExam.grade_scale)
