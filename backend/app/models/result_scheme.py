@@ -177,6 +177,50 @@ class ResultScheme(Base):
         order_by="SchemeSubject.display_order",
         lazy="selectin",
     )
+    subject_groups: Mapped[list["SchemeSubjectGroup"]] = relationship(
+        "SchemeSubjectGroup",
+        back_populates="scheme",
+        cascade="all, delete-orphan",
+        order_by="SchemeSubjectGroup.display_order, SchemeSubjectGroup.id",
+        lazy="selectin",
+    )
+
+
+class SchemeSubjectGroup(Base):
+    __tablename__ = "scheme_subject_groups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scheme_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("result_schemes.id", ondelete="CASCADE"), nullable=False
+    )
+    code: Mapped[str] = mapped_column(String(30), nullable=False)
+    name_en: Mapped[str] = mapped_column(String(100), nullable=False)
+    name_mr: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    counts_in_total: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    counts_in_pass: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    pass_percent: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
+    pass_marks: Mapped[Optional[Decimal]] = mapped_column(Numeric(6, 2), nullable=True)
+    display_order: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, server_default="0"
+    )
+
+    __table_args__ = (
+        UniqueConstraint("scheme_id", "code", name="uq_subject_group"),
+    )
+
+    scheme: Mapped["ResultScheme"] = relationship(
+        "ResultScheme", foreign_keys=[scheme_id], back_populates="subject_groups"
+    )
+    members: Mapped[list["SchemeSubject"]] = relationship(
+        "SchemeSubject",
+        back_populates="group",
+        foreign_keys="SchemeSubject.group_id",
+        lazy="select",
+    )
 
 
 class SchemeExam(Base):
@@ -304,6 +348,9 @@ class SchemeSubject(Base):
     counts_in_pass: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
     )
+    group_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("scheme_subject_groups.id", ondelete="SET NULL"), nullable=True
+    )
     grade_scale_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("grading_scales.id"), nullable=True
     )
@@ -316,6 +363,7 @@ class SchemeSubject(Base):
         CheckConstraint(
             "kind IN ('SCORED','GRADE_ONLY')", name="ck_scheme_subjects_kind"
         ),
+        Index("ix_scheme_subjects_group", "group_id"),
     )
 
     scheme: Mapped["ResultScheme"] = relationship(
@@ -326,6 +374,9 @@ class SchemeSubject(Base):
     )
     grade_scale: Mapped[Optional["GradingScale"]] = relationship(
         "GradingScale", foreign_keys=[grade_scale_id], lazy="select"
+    )
+    group: Mapped[Optional["SchemeSubjectGroup"]] = relationship(
+        "SchemeSubjectGroup", foreign_keys=[group_id], back_populates="members"
     )
 
 
