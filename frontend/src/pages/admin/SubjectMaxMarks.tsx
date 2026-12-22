@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import api from '../../api';
 import { getApiErrorMessage } from '../../utils/apiError';
+import { buildExamSummary } from '../../utils/schemeSummary';
 import {
   ExamType,
   FinalResultConfigPayload,
@@ -30,6 +31,7 @@ import {
   SchemeComponentDTO,
   SchemeExamDTO,
   SchemeSubjectDTO,
+  SchemeSubjectGroupDTO,
   StandardSubjectItem,
   SubjectCoverageItem,
   gradingScalesApi,
@@ -66,6 +68,8 @@ interface DraftSubjectRow {
   slot_code: string;
   pass_marks: string;
   kind: 'SCORED' | 'GRADE_ONLY';
+  grade_scale_id: number | null;
+  group_id: number | null;
   display_order: number;
 }
 
@@ -82,16 +86,29 @@ const MAIN_CODE_ORDER: Record<string, number> = {
   ASJ: 7,
   SCI: 8,
   'S-SCI': 9,
+  MATH1: 10,
+  MATH2: 11,
+  SCI1: 12,
+  SCI2: 13,
+  HIST: 14,
+  GEOG: 15,
 };
 
 const ACTIVITY_CODE_ORDER: Record<string, number> = {
-  KALAA: 10,
-  DRAW: 11,
-  KARY: 12,
-  SHAR: 13,
+  KALAA: 16,
+  DRAW: 17,
+  KARY: 18,
+  SHAR: 19,
+};
+
+const GRADE_ONLY_CODE_ORDER: Record<string, number> = {
+  WS: 200,
+  RSP: 201,
+  PE: 202,
 };
 
 const ACTIVITY_CODES = new Set(['KALAA', 'KARY', 'SHAR', 'DRAW']);
+const STD9_GRADE_ONLY_CODES = new Set(['WS', 'RSP', 'PE']);
 
 const PART_TEMPLATES: Record<'MAIN' | 'ACTIVITY' | 'SINGLE', Omit<DraftPart, 'max_marks'>[]> = {
   MAIN: [
@@ -114,6 +131,36 @@ const STD_A1_D_BANDS: GradeBandDTO[] = [
   { grade: 'C1', min_value: 51, remark: null, is_fail: false, sort_order: 5 },
   { grade: 'C2', min_value: 41, remark: null, is_fail: false, sort_order: 6 },
   { grade: 'D', min_value: 0, remark: null, is_fail: false, sort_order: 7 },
+];
+
+const STD_A_E_BANDS: GradeBandDTO[] = [
+  { grade: 'A', min_value: 75, remark: 'Excellent', is_fail: false, sort_order: 1 },
+  { grade: 'B', min_value: 60, remark: 'Very Good', is_fail: false, sort_order: 2 },
+  { grade: 'C', min_value: 50, remark: 'Good', is_fail: false, sort_order: 3 },
+  { grade: 'D', min_value: 35, remark: 'Average', is_fail: false, sort_order: 4 },
+  { grade: 'E', min_value: 0, remark: 'Unsatisfactory', is_fail: true, sort_order: 5 },
+];
+
+const STD_9_10_UNIT_BANDS: GradeBandDTO[] = [
+  { grade: 'A', min_value: 75, remark: 'Excellent', is_fail: false, sort_order: 1 },
+  { grade: 'B', min_value: 60, remark: 'Very Good', is_fail: false, sort_order: 2 },
+  { grade: 'C', min_value: 49, remark: 'Good', is_fail: false, sort_order: 3 },
+  { grade: 'D', min_value: 35, remark: 'Average', is_fail: false, sort_order: 4 },
+  { grade: 'E', min_value: 0, remark: 'Unsatisfactory', is_fail: false, sort_order: 5 },
+];
+
+const WS_50_BANDS: GradeBandDTO[] = [
+  { grade: 'A', min_value: 30, remark: null, is_fail: false, sort_order: 1 },
+  { grade: 'B', min_value: 23, remark: null, is_fail: false, sort_order: 2 },
+  { grade: 'C', min_value: 18, remark: null, is_fail: false, sort_order: 3 },
+  { grade: 'D', min_value: 0, remark: null, is_fail: false, sort_order: 4 },
+];
+
+const ACTIVITY_100_BANDS: GradeBandDTO[] = [
+  { grade: 'A', min_value: 60, remark: null, is_fail: false, sort_order: 1 },
+  { grade: 'B', min_value: 45, remark: null, is_fail: false, sort_order: 2 },
+  { grade: 'C', min_value: 35, remark: null, is_fail: false, sort_order: 3 },
+  { grade: 'D', min_value: 0, remark: null, is_fail: false, sort_order: 4 },
 ];
 
 const DERIVED_METHODS = [
@@ -160,9 +207,18 @@ const examSortRank = (name: string) => {
   return 50;
 };
 
-const subjectSortKey = (code: string, _name: string, id: number): [number, number] => {
+const subjectSortKey = (
+  code: string,
+  _name: string,
+  id: number,
+  kind?: 'SCORED' | 'GRADE_ONLY'
+): [number, number] => {
   const cu = (code || '').trim().toUpperCase();
-  const rank = MAIN_CODE_ORDER[cu] ?? ACTIVITY_CODE_ORDER[cu] ?? 100;
+  if (kind === 'GRADE_ONLY') {
+    return [GRADE_ONLY_CODE_ORDER[cu] ?? 250, id];
+  }
+  const rank =
+    MAIN_CODE_ORDER[cu] ?? ACTIVITY_CODE_ORDER[cu] ?? GRADE_ONLY_CODE_ORDER[cu] ?? 100;
   return [rank, id];
 };
 
@@ -176,6 +232,9 @@ const defaultTemplateForCode = (
 ): 'MAIN' | 'ACTIVITY' | 'SINGLE' | 'NONE' => {
   const cu = (code || '').trim().toUpperCase();
   const isUnit = examObj ? isUnitExam(examObj) : false;
+  if (STD9_GRADE_ONLY_CODES.has(cu) && (standard || '').trim() === '9') {
+    return isUnit ? 'NONE' : 'SINGLE';
+  }
   if (ACTIVITY_CODES.has(cu)) {
     if (isUnit) return 'NONE';
     return isMiddleStd(standard) ? 'SINGLE' : 'ACTIVITY';
@@ -281,6 +340,22 @@ const SubjectMaxMarks: React.FC = () => {
     max_marks: '20',
   });
   const [copyExamTargetId, setCopyExamTargetId] = useState<number | ''>('');
+  const [step1AdvancedOpen, setStep1AdvancedOpen] = useState(false);
+  const [advancedOptionsOpen, setAdvancedOptionsOpen] = useState(false);
+  const [selectedSubjectIds, setSelectedSubjectIds] = useState<number[]>([]);
+  const [bulkScaleId, setBulkScaleId] = useState<string>('');
+  const [passPercentInput, setPassPercentInput] = useState<string>('35');
+  const [selectedPresetScale, setSelectedPresetScale] = useState<string>('');
+  const [editingGroupId, setEditingGroupId] = useState<number | null>(null);
+  const [groupForm, setGroupForm] = useState({
+    code: '',
+    name_en: '',
+    name_mr: '',
+    counts_in_total: true,
+    counts_in_pass: true,
+    pass_marks: '',
+    member_subject_ids: [] as number[],
+  });
 
   // Step 3: Final result
   const [finalMode, setFinalMode] = useState<'SEMESTER_2_ONLY' | 'AVERAGE_SEM_1_2' | 'OTHER'>(
@@ -522,23 +597,44 @@ const SubjectMaxMarks: React.FC = () => {
       combined.some((item) => (item.ss?.display_order ?? 0) > 0);
 
     combined.sort((a, b) => {
+      const aGradeOnly = a.ss?.kind === 'GRADE_ONLY' ? 1 : 0;
+      const bGradeOnly = b.ss?.kind === 'GRADE_ONLY' ? 1 : 0;
+      if (aGradeOnly !== bGradeOnly) return aGradeOnly - bGradeOnly;
       if (hasCustomOrder) {
         const oa = a.ss && a.ss.display_order > 0 ? a.ss.display_order : 999999;
         const ob = b.ss && b.ss.display_order > 0 ? b.ss.display_order : 999999;
         if (oa !== ob) return oa - ob;
       }
       if (a.unassignedWarning !== b.unassignedWarning) return a.unassignedWarning ? 1 : -1;
-      const ka = subjectSortKey(a.code, a.subject_name, a.subject_id);
-      const kb = subjectSortKey(b.code, b.subject_name, b.subject_id);
+      const ka = subjectSortKey(a.code, a.subject_name, a.subject_id, a.ss?.kind);
+      const kb = subjectSortKey(b.code, b.subject_name, b.subject_id, b.ss?.kind);
       if (ka[0] !== kb[0]) return ka[0] - kb[0];
       return ka[1] - kb[1];
     });
+
+    // Keep group members contiguous at the position of their first member
+    const groupedCombined: typeof combined = [];
+    const emittedSubjIds = new Set<number>();
+    for (const item of combined) {
+      if (emittedSubjIds.has(item.subject_id)) continue;
+      const gid = item.ss?.group_id;
+      if (gid) {
+        const members = combined.filter((c) => c.ss?.group_id === gid);
+        for (const m of members) {
+          groupedCombined.push(m);
+          emittedSubjIds.add(m.subject_id);
+        }
+      } else {
+        groupedCombined.push(item);
+        emittedSubjIds.add(item.subject_id);
+      }
+    }
 
     const examObj = examTypes.find((et) => et.id === Number(examTypeId)) || null;
     const examHasAnySavedParts = Boolean(activeExam && activeExam.components.length > 0);
     const isUnit = examObj ? isUnitExam(examObj) : false;
 
-    return combined.map((item, idx) => {
+    return groupedCombined.map((item, idx) => {
       const existingComps = activeExam
         ? activeExam.components
             .filter((c) => c.subject_id === item.subject_id)
@@ -595,6 +691,8 @@ const SubjectMaxMarks: React.FC = () => {
             ? String(item.ss.pass_marks)
             : '',
         kind: item.ss ? item.ss.kind : 'SCORED',
+        grade_scale_id: item.ss?.grade_scale_id ?? null,
+        group_id: item.ss?.group_id ?? null,
         display_order: item.ss ? item.ss.display_order : idx + 1,
       };
     });
@@ -680,6 +778,18 @@ const SubjectMaxMarks: React.FC = () => {
         setScaleDraftBands(detail.overall_scale.bands);
         setEditingNewScale(false);
       }
+      setPassPercentInput(String(detail.pass_percent ?? 35));
+      setStep1AdvancedOpen(detail.exams.some((e) => e.grade_scale_id != null));
+      setAdvancedOptionsOpen(
+        detail.subjects.some(
+          (s) =>
+            s.kind === 'GRADE_ONLY' ||
+            s.grade_scale_id != null ||
+            s.counts_in_pass === false ||
+            (s.pass_marks !== null && s.pass_marks !== undefined) ||
+            Boolean(s.slot_code && s.slot_code.trim())
+        )
+      );
 
       syncFinalResultStateFromScheme(detail, examTypes);
 
@@ -743,6 +853,24 @@ const SubjectMaxMarks: React.FC = () => {
     }
   };
 
+  const handleQuickSetup = async () => {
+    setSaving(true);
+    try {
+      const created = await resultSchemesApi.quickSetup({
+        class_name: selectedStandard,
+        academic_year: selectedYear,
+      });
+      await loadSchemesForSelection();
+      await loadReferenceData();
+      await openScheme(created.id, 5);
+      toast.success(`Quick setup created draft rulebook for Std ${selectedStandard}`);
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Quick setup failed'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleCopyScheme = async () => {
     if (!copySourceId) return;
     setSaving(true);
@@ -791,6 +919,7 @@ const SubjectMaxMarks: React.FC = () => {
       subject_round_mode?: string | null;
       is_final?: boolean;
       show_pass_fail?: boolean;
+      grade_scale_id?: number | null;
       sources?: { source_exam_type_id: number; weight?: number | null }[];
     }[]
   ) =>
@@ -805,6 +934,7 @@ const SubjectMaxMarks: React.FC = () => {
       subject_round_mode: e.subject_round_mode ?? null,
       is_final: Boolean(e.is_final),
       show_pass_fail: e.show_pass_fail ?? true,
+      grade_scale_id: e.grade_scale_id ?? null,
       sources: e.sources || [],
     }));
 
@@ -869,6 +999,26 @@ const SubjectMaxMarks: React.FC = () => {
     }
   };
 
+  const handleChangeExamGradeScale = async (examTypeId: number, gradeScaleId: number | null) => {
+    if (!activeScheme || isReadOnly) return;
+    const nextExams = activeScheme.exams.map((e) =>
+      e.exam_type_id === examTypeId ? { ...e, grade_scale_id: gradeScaleId } : e
+    );
+    setSaving(true);
+    try {
+      const updated = await resultSchemesApi.replaceExams(
+        activeScheme.id,
+        buildExamsReplacePayload(nextExams)
+      );
+      setActiveScheme(updated);
+      toast.success('Updated exam grade scale');
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to update exam grade scale'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const [customSlotSubjects, setCustomSlotSubjects] = useState<Record<number, boolean>>({});
 
   const slotMismatchSet = useMemo(() => {
@@ -924,11 +1074,36 @@ const SubjectMaxMarks: React.FC = () => {
     return errs;
   };
 
+  const activeGroupById = useMemo(
+    () => new Map((activeScheme?.groups || []).map((g) => [g.id, g])),
+    [activeScheme?.groups]
+  );
+
+  const groupRowTotals = useMemo(() => {
+    const totals = new Map<number, number>();
+    for (const row of draftRows) {
+      if (!row.group_id || !activeGroupById.has(row.group_id) || row.template === 'NONE') continue;
+      const rowTotal = row.parts.reduce((acc, p) => {
+        const n = Number(p.max_marks);
+        return acc + (!Number.isNaN(n) && n > 0 ? n : 0);
+      }, 0);
+      totals.set(row.group_id, (totals.get(row.group_id) ?? 0) + rowTotal);
+    }
+    return totals;
+  }, [draftRows, activeGroupById]);
+
   const grandTotalMax = useMemo(() => {
     let total = 0;
     const slotMax = new Map<string, number>();
+    groupRowTotals.forEach((grpTotal, gid) => {
+      const grp = activeGroupById.get(gid);
+      if (grp?.counts_in_total) {
+        total += grpTotal;
+      }
+    });
     for (const row of draftRows) {
-      if (!row.counts_in_total || row.template === 'NONE') continue;
+      if (row.group_id && activeGroupById.has(row.group_id)) continue;
+      if (row.kind === 'GRADE_ONLY' || !row.counts_in_total || row.template === 'NONE') continue;
       const rowTotal = row.parts.reduce((acc, p) => {
         const n = Number(p.max_marks);
         return acc + (!Number.isNaN(n) && n > 0 ? n : 0);
@@ -944,7 +1119,7 @@ const SubjectMaxMarks: React.FC = () => {
       total += v;
     });
     return total;
-  }, [draftRows]);
+  }, [draftRows, activeGroupById, groupRowTotals]);
 
   const handleSelectStep2ExamTab = (examTypeId: number) => {
     if (!activeScheme) return;
@@ -979,6 +1154,9 @@ const SubjectMaxMarks: React.FC = () => {
       counts_in_pass?: boolean;
       slot_code?: string;
       pass_marks?: string;
+      kind?: 'SCORED' | 'GRADE_ONLY';
+      grade_scale_id?: number | null;
+      group_id?: number | null;
     }
   ) => {
     if (!activeExamIdNum) return;
@@ -1028,9 +1206,11 @@ const SubjectMaxMarks: React.FC = () => {
         subject_id: row.subject_id,
         kind: row.kind,
         slot_code: row.slot_code.trim().toUpperCase() || null,
-        counts_in_total: row.counts_in_total,
+        counts_in_total: row.kind === 'GRADE_ONLY' ? false : row.counts_in_total,
         pass_marks: row.pass_marks.trim() === '' ? null : Number(row.pass_marks),
-        counts_in_pass: row.counts_in_pass,
+        counts_in_pass: row.kind === 'GRADE_ONLY' ? false : row.counts_in_pass,
+        grade_scale_id: row.grade_scale_id,
+        group_id: row.group_id,
         display_order: i + 1,
       }));
       const updated = await resultSchemesApi.replaceSubjects(activeScheme.id, subjPayload);
@@ -1046,11 +1226,25 @@ const SubjectMaxMarks: React.FC = () => {
   const handleResetStandardOrder = async () => {
     if (!activeScheme || isReadOnly || !activeExamIdNum) return;
     const currentRows = draftRowsByExam[activeExamIdNum] || [];
-    const sortedRows = [...currentRows].sort((a, b) => {
-      const ka = subjectSortKey(a.code, a.subject_name, a.subject_id);
-      const kb = subjectSortKey(b.code, b.subject_name, b.subject_id);
+    const baseSorted = [...currentRows].sort((a, b) => {
+      const ka = subjectSortKey(a.code, a.subject_name, a.subject_id, a.kind);
+      const kb = subjectSortKey(b.code, b.subject_name, b.subject_id, b.kind);
       return ka[0] !== kb[0] ? ka[0] - kb[0] : ka[1] - kb[1];
     });
+    const sortedRows: DraftSubjectRow[] = [];
+    const seen = new Set<number>();
+    for (const r of baseSorted) {
+      if (seen.has(r.subject_id)) continue;
+      if (r.group_id) {
+        for (const m of baseSorted.filter((x) => x.group_id === r.group_id)) {
+          sortedRows.push(m);
+          seen.add(m.subject_id);
+        }
+      } else {
+        sortedRows.push(r);
+        seen.add(r.subject_id);
+      }
+    }
     const rankById = new Map(sortedRows.map((r, i) => [r.subject_id, i + 1]));
 
     setDraftRowsByExam((prev) => {
@@ -1073,9 +1267,11 @@ const SubjectMaxMarks: React.FC = () => {
         subject_id: row.subject_id,
         kind: row.kind,
         slot_code: row.slot_code.trim().toUpperCase() || null,
-        counts_in_total: row.counts_in_total,
+        counts_in_total: row.kind === 'GRADE_ONLY' ? false : row.counts_in_total,
         pass_marks: row.pass_marks.trim() === '' ? null : Number(row.pass_marks),
-        counts_in_pass: row.counts_in_pass,
+        counts_in_pass: row.kind === 'GRADE_ONLY' ? false : row.counts_in_pass,
+        grade_scale_id: row.grade_scale_id,
+        group_id: row.group_id,
         display_order: i + 1,
       }));
       const updated = await resultSchemesApi.replaceSubjects(activeScheme.id, subjPayload);
@@ -1196,9 +1392,11 @@ const SubjectMaxMarks: React.FC = () => {
         subject_id: row.subject_id,
         kind: row.kind,
         slot_code: row.slot_code.trim().toUpperCase() || null,
-        counts_in_total: row.counts_in_total,
+        counts_in_total: row.kind === 'GRADE_ONLY' ? false : row.counts_in_total,
         pass_marks: row.pass_marks.trim() === '' ? null : Number(row.pass_marks),
-        counts_in_pass: row.counts_in_pass,
+        counts_in_pass: row.kind === 'GRADE_ONLY' ? false : row.counts_in_pass,
+        grade_scale_id: row.grade_scale_id,
+        group_id: row.group_id,
         display_order: idx + 1,
       }));
       await resultSchemesApi.replaceSubjects(activeScheme.id, subjPayload);
@@ -1232,6 +1430,9 @@ const SubjectMaxMarks: React.FC = () => {
           fresh.subjects.map((s) => [
             s.subject_id,
             {
+              kind: s.kind,
+              grade_scale_id: s.grade_scale_id ?? null,
+              group_id: s.group_id ?? null,
               counts_in_total: s.counts_in_total,
               counts_in_pass: s.counts_in_pass ?? true,
               slot_code: s.slot_code || '',
@@ -1353,6 +1554,145 @@ const SubjectMaxMarks: React.FC = () => {
     }
   };
 
+  const resetGroupEditor = () => {
+    setEditingGroupId(null);
+    setGroupForm({
+      code: '',
+      name_en: '',
+      name_mr: '',
+      counts_in_total: true,
+      counts_in_pass: true,
+      pass_marks: '',
+      member_subject_ids: [],
+    });
+  };
+
+  const handleEditGroup = (grp: SchemeSubjectGroupDTO) => {
+    if (!activeScheme) return;
+    const memberIds = activeScheme.subjects
+      .filter((s) => s.group_id === grp.id)
+      .map((s) => s.subject_id);
+    setEditingGroupId(grp.id);
+    setGroupForm({
+      code: grp.code,
+      name_en: grp.name_en,
+      name_mr: grp.name_mr || '',
+      counts_in_total: grp.counts_in_total,
+      counts_in_pass: grp.counts_in_pass,
+      pass_marks: grp.pass_marks !== null && grp.pass_marks !== undefined ? String(grp.pass_marks) : '',
+      member_subject_ids: memberIds,
+    });
+  };
+
+  const handleSaveGroup = async () => {
+    if (!activeScheme || isReadOnly) return;
+    if (!groupForm.code.trim() || !groupForm.name_en.trim()) {
+      toast.error('Enter group code and English name');
+      return;
+    }
+    if (groupForm.member_subject_ids.length < 2) {
+      toast.error('Select at least 2 member subjects for the group');
+      return;
+    }
+    setSaving(true);
+    try {
+      const payload = {
+        code: groupForm.code.trim().toUpperCase(),
+        name_en: groupForm.name_en.trim(),
+        name_mr: groupForm.name_mr.trim() || null,
+        counts_in_total: groupForm.counts_in_total,
+        counts_in_pass: groupForm.counts_in_pass,
+        pass_marks: groupForm.pass_marks.trim() === '' ? null : Number(groupForm.pass_marks),
+        member_subject_ids: groupForm.member_subject_ids,
+      };
+      const updated = editingGroupId
+        ? await resultSchemesApi.updateGroup(activeScheme.id, editingGroupId, payload)
+        : await resultSchemesApi.createGroup(activeScheme.id, payload);
+      setActiveScheme(updated);
+      setDraftRowsByExam(buildAllExamDraftRows(updated, standardSubjects, coverage));
+      setDirtyByExam({});
+      resetGroupEditor();
+      toast.success(editingGroupId ? 'Updated subject group' : 'Created subject group');
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to save subject group'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteGroup = async (groupId: number) => {
+    if (!activeScheme || isReadOnly) return;
+    if (!window.confirm('Delete this subject group? Member subjects will remain as single subjects.')) {
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await resultSchemesApi.deleteGroup(activeScheme.id, groupId);
+      setActiveScheme(updated);
+      setDraftRowsByExam(buildAllExamDraftRows(updated, standardSubjects, coverage));
+      setDirtyByExam({});
+      if (editingGroupId === groupId) resetGroupEditor();
+      toast.success('Deleted subject group');
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to delete subject group'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRemoveUnassignedSubject = async (subjectId: number, subjectName: string) => {
+    if (!activeScheme || isReadOnly) return;
+    if (
+      !window.confirm(
+        `Remove "${subjectName}" from this draft rulebook? Any saved marks will stay untouched.`
+      )
+    ) {
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await resultSchemesApi.removeSubject(activeScheme.id, subjectId);
+      setActiveScheme(updated);
+      setDraftRowsByExam(buildAllExamDraftRows(updated, standardSubjects, coverage));
+      setDirtyByExam({});
+      toast.success(`Removed "${subjectName}" from rulebook`);
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to remove subject from rulebook'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreatePresetScale = async (
+    name: string,
+    basis: 'PERCENT' | 'MARKS',
+    bands: GradeBandDTO[],
+    assignToOverall = false
+  ) => {
+    if (!activeScheme || isReadOnly) return;
+    setSaving(true);
+    try {
+      const created = await gradingScalesApi.create({ name, basis, bands });
+      const list = await gradingScalesApi.list();
+      setScales(list);
+      if (assignToOverall) {
+        const updated = await resultSchemesApi.update(activeScheme.id, {
+          overall_scale_id: created.id,
+        });
+        setActiveScheme(updated);
+      }
+      setScaleDraftName(created.name);
+      setScaleDraftBasis(created.basis);
+      setScaleDraftBands(created.bands);
+      setEditingNewScale(false);
+      toast.success(`Created "${created.name}" grading scale`);
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to create grading scale'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   // Step 4: Grade scale & pass rule
   const bandWarnings = useMemo(() => {
     const msgs: string[] = [];
@@ -1370,7 +1710,70 @@ const SubjectMaxMarks: React.FC = () => {
     return msgs;
   }, [scaleDraftBands, t]);
 
+  const percentScales = useMemo(() => scales.filter((s) => s.basis === 'PERCENT'), [scales]);
   const stdA1ScaleExists = useMemo(() => hasA1ToDScale(scales), [scales]);
+  const std9AEExists = useMemo(
+    () => scales.some((s) => s.name.trim().toUpperCase() === 'STD_9_OVERALL_A_E' || s.name.trim().toUpperCase() === 'STD_9'),
+    [scales]
+  );
+  const std910UnitExists = useMemo(
+    () => scales.some((s) => s.name.trim().toUpperCase() === 'STD_9_10_UNIT'),
+    [scales]
+  );
+  const ws50Exists = useMemo(
+    () => scales.some((s) => s.name.trim().toUpperCase() === 'STD_9_WS_50' || s.name.trim().toUpperCase() === 'STD_9_WS'),
+    [scales]
+  );
+  const rspPe100Exists = useMemo(
+    () => scales.some((s) => s.name.trim().toUpperCase() === 'STD_9_RSP_PE_100' || s.name.trim().toUpperCase() === 'STD_9_RSP_PE'),
+    [scales]
+  );
+
+  useEffect(() => {
+    if (activeScheme) {
+      setPassPercentInput(String(activeScheme.pass_percent ?? ''));
+    }
+  }, [activeScheme?.id, activeScheme?.pass_percent]);
+
+  const handleCommitPassPercent = async () => {
+    if (!activeScheme || isReadOnly) return;
+    const raw = passPercentInput.trim();
+    if (raw === '') {
+      toast.error('Pass percentage cannot be empty (enter a number from 0 to 100)');
+      return;
+    }
+    const num = Number(raw);
+    if (Number.isNaN(num) || num < 0 || num > 100) {
+      toast.error('Pass percentage must be between 0 and 100');
+      return;
+    }
+    if (num === Number(activeScheme.pass_percent)) return;
+    try {
+      const updated = await resultSchemesApi.update(activeScheme.id, { pass_percent: num });
+      setActiveScheme(updated);
+      setPassPercentInput(String(updated.pass_percent));
+      toast.success('Saved pass percentage');
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to update pass percentage'));
+    }
+  };
+
+  const handleApplyScaleToSelected = () => {
+    if (!activeExamIdNum || selectedSubjectIds.length === 0) return;
+    const targetScaleId = bulkScaleId === '' ? null : Number(bulkScaleId);
+    const selectedSet = new Set(selectedSubjectIds);
+    setDraftRowsByExam((prev) => {
+      const next: Record<number, DraftSubjectRow[]> = {};
+      for (const [exIdStr, rows] of Object.entries(prev)) {
+        next[Number(exIdStr)] = rows.map((r) =>
+          selectedSet.has(r.subject_id) ? { ...r, grade_scale_id: targetScaleId } : r
+        );
+      }
+      return next;
+    });
+    setDirtyByExam((prev) => ({ ...prev, [activeExamIdNum]: true }));
+    toast.success(`Applied scale to ${selectedSubjectIds.length} selected subject(s)`);
+  };
 
   const handleCreateStdA1ToDScale = async () => {
     if (!activeScheme || isReadOnly) return;
@@ -1425,22 +1828,33 @@ const SubjectMaxMarks: React.FC = () => {
 
   const handleSaveScale = async () => {
     if (!activeScheme || isReadOnly) return;
-    if (!scaleDraftName.trim()) {
+    const trimmedName = scaleDraftName.trim();
+    if (!trimmedName) {
       toast.error('Enter a scale name');
+      return;
+    }
+    const isCreating = editingNewScale || !activeScheme.overall_scale_id;
+    const duplicate = scales.find(
+      (s) =>
+        s.name.trim().toLowerCase() === trimmedName.toLowerCase() &&
+        (isCreating || s.id !== activeScheme.overall_scale_id)
+    );
+    if (duplicate) {
+      toast.error(`A grading scale named "${duplicate.name}" already exists. Choose a different name.`);
       return;
     }
     setSaving(true);
     try {
       let saved: GradingScaleDTO;
-      if (editingNewScale || !activeScheme.overall_scale_id) {
+      if (isCreating) {
         saved = await gradingScalesApi.create({
-          name: scaleDraftName.trim(),
+          name: trimmedName,
           basis: scaleDraftBasis,
           bands: scaleDraftBands,
         });
       } else {
-        saved = await gradingScalesApi.update(activeScheme.overall_scale_id, {
-          name: scaleDraftName.trim(),
+        saved = await gradingScalesApi.update(activeScheme.overall_scale_id!, {
+          name: trimmedName,
           basis: scaleDraftBasis,
           bands: scaleDraftBands,
         });
@@ -1612,6 +2026,15 @@ const SubjectMaxMarks: React.FC = () => {
               </select>
             </div>
             <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleQuickSetup}
+                disabled={saving}
+                className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <Play className="h-4 w-4" />
+                Quick setup
+              </button>
               <button
                 type="button"
                 onClick={handleCreateNewScheme}
@@ -1813,7 +2236,18 @@ const SubjectMaxMarks: React.FC = () => {
       {/* STEP 1: EXAMS */}
       {step === 1 && (
         <div className="rounded-2xl border border-[#E2E8F0] dark:border-[#253044] bg-white dark:bg-[#10151F] p-5 space-y-4">
-          <h2 className="font-heading text-base font-bold">{t('rulebook.step_exams')}</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-heading text-base font-bold">{t('rulebook.step_exams')}</h2>
+            <label className="inline-flex items-center gap-2 text-xs font-bold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={step1AdvancedOpen}
+                onChange={(e) => setStep1AdvancedOpen(e.target.checked)}
+                className="h-4 w-4 rounded"
+              />
+              <span>Advanced options</span>
+            </label>
+          </div>
           <div className="divide-y divide-[#E2E8F0] dark:divide-[#253044]">
             {orderedStep1ExamTypes.map((et) => {
               const configured = activeScheme.exams.find((e) => e.exam_type_id === et.id);
@@ -1829,24 +2263,51 @@ const SubjectMaxMarks: React.FC = () => {
                     />
                     <span className="text-sm font-semibold">{et.name}</span>
                   </label>
-                  <div className="flex items-center gap-4">
+                  <div className="flex flex-wrap items-center gap-4">
                     {configured && (
-                      <label
-                        title={t('rulebook.show_pass_fail_tooltip')}
-                        className="flex items-center gap-2 text-xs font-medium text-[#475569] dark:text-[#94A3B8] cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={configured.show_pass_fail !== false}
-                          disabled={isReadOnly || saving}
+                      <>
+                        <label
                           title={t('rulebook.show_pass_fail_tooltip')}
-                          onChange={(e) =>
-                            handleToggleExamShowPassFail(et.id, e.target.checked)
-                          }
-                          className="h-4 w-4 rounded"
-                        />
-                        <span>{t('rulebook.show_pass_fail')}</span>
-                      </label>
+                          className="flex items-center gap-2 text-xs font-medium text-[#475569] dark:text-[#94A3B8] cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={configured.show_pass_fail !== false}
+                            disabled={isReadOnly || saving}
+                            title={t('rulebook.show_pass_fail_tooltip')}
+                            onChange={(e) =>
+                              handleToggleExamShowPassFail(et.id, e.target.checked)
+                            }
+                            className="h-4 w-4 rounded"
+                          />
+                          <span>{t('rulebook.show_pass_fail')}</span>
+                        </label>
+                        {step1AdvancedOpen && (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] font-semibold text-[#475569] dark:text-[#94A3B8]">
+                              Grade scale for this exam:
+                            </span>
+                            <select
+                              value={configured.grade_scale_id ?? ''}
+                              disabled={isReadOnly || saving}
+                              onChange={(e) =>
+                                handleChangeExamGradeScale(
+                                  et.id,
+                                  e.target.value ? Number(e.target.value) : null
+                                )
+                              }
+                              className="h-8 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29] text-xs"
+                            >
+                              <option value="">Same as rulebook scale</option>
+                              {percentScales.map((sc) => (
+                                <option key={sc.id} value={sc.id}>
+                                  {sc.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                      </>
                     )}
                     {configured?.is_final && (
                       <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
@@ -1959,6 +2420,190 @@ const SubjectMaxMarks: React.FC = () => {
             </div>
           )}
 
+          {/* Subject Groups Section (Std 9+ paired subjects like Maths-1 + Maths-2 -> Mathematics) */}
+          {draftRows.length > 0 && (
+            <div className="rounded-xl border border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                    {t('rulebook.subject_groups')}
+                  </div>
+                  <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">
+                    {t('rulebook.subject_groups_desc')}
+                  </div>
+                </div>
+                {editingGroupId && (
+                  <button
+                    type="button"
+                    onClick={resetGroupEditor}
+                    className="h-7 px-2.5 rounded-lg border text-[11px] font-bold"
+                  >
+                    Cancel edit
+                  </button>
+                )}
+              </div>
+
+              {(activeScheme?.groups || []).length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {(activeScheme?.groups || []).map((grp) => {
+                    const members = draftRows.filter((r) => r.group_id === grp.id);
+                    const grpTotal = groupRowTotals.get(grp.id) ?? 0;
+                    return (
+                      <div
+                        key={grp.id}
+                        className="rounded-lg border border-blue-200 dark:border-blue-800/60 bg-white dark:bg-[#10151F] px-3 py-2 text-xs flex items-center gap-3"
+                      >
+                        <div>
+                          <div className="font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                            {grp.name_en}
+                            {grp.name_mr ? ` / ${grp.name_mr}` : ''}{' '}
+                            <span className="font-mono text-[10px] text-[#475569]">({grp.code})</span>
+                          </div>
+                          <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">
+                            {members.map((m) => m.subject_name).join(' + ') || 'No members'} • Total max:{' '}
+                            <span className="font-bold">{grpTotal}</span>
+                            {grp.pass_marks !== null && grp.pass_marks !== undefined
+                              ? ` • Pass: ${grp.pass_marks}`
+                              : ''}
+                          </div>
+                        </div>
+                        {!isReadOnly && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleEditGroup(grp)}
+                              className="h-7 px-2 rounded border text-[11px] font-semibold"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteGroup(grp.id)}
+                              className="h-7 px-2 rounded border border-red-200 text-red-600 text-[11px] font-semibold"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {!isReadOnly && (
+                <div className="grid grid-cols-1 md:grid-cols-6 gap-2 items-end pt-1">
+                  <div>
+                    <label className="block text-[11px] font-bold mb-1">Group Code</label>
+                    <input
+                      type="text"
+                      value={groupForm.code}
+                      onChange={(e) => setGroupForm((p) => ({ ...p, code: e.target.value.toUpperCase() }))}
+                      placeholder="MATH_GRP"
+                      className="w-full h-8 px-2 rounded-lg border bg-white dark:bg-[#0F172A] text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold mb-1">Name (English)</label>
+                    <input
+                      type="text"
+                      value={groupForm.name_en}
+                      onChange={(e) => setGroupForm((p) => ({ ...p, name_en: e.target.value }))}
+                      placeholder="Mathematics"
+                      className="w-full h-8 px-2 rounded-lg border bg-white dark:bg-[#0F172A] text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold mb-1">Name (Marathi)</label>
+                    <input
+                      type="text"
+                      value={groupForm.name_mr}
+                      onChange={(e) => setGroupForm((p) => ({ ...p, name_mr: e.target.value }))}
+                      placeholder="गणित"
+                      className="w-full h-8 px-2 rounded-lg border bg-white dark:bg-[#0F172A] text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold mb-1">Pass marks</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={groupForm.pass_marks}
+                      onChange={(e) => setGroupForm((p) => ({ ...p, pass_marks: e.target.value }))}
+                      placeholder="35"
+                      className="w-full h-8 px-2 rounded-lg border bg-white dark:bg-[#0F172A] text-xs"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1 text-[11px]">
+                    <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={groupForm.counts_in_total}
+                        onChange={(e) =>
+                          setGroupForm((p) => ({ ...p, counts_in_total: e.target.checked }))
+                        }
+                      />
+                      <span>{t('rulebook.counts_in_total')}</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={groupForm.counts_in_pass}
+                        onChange={(e) =>
+                          setGroupForm((p) => ({ ...p, counts_in_pass: e.target.checked }))
+                        }
+                      />
+                      <span>{t('rulebook.counts_in_pass')}</span>
+                    </label>
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={handleSaveGroup}
+                      disabled={saving}
+                      className="w-full h-8 px-3 rounded-lg bg-[#1769FF] text-white text-xs font-bold inline-flex items-center justify-center gap-1 disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {editingGroupId ? 'Update group' : 'Create group'}
+                    </button>
+                  </div>
+                  <div className="md:col-span-6 flex flex-wrap gap-2 pt-1">
+                    <span className="text-[11px] font-bold self-center mr-1">Members:</span>
+                    {draftRows.map((r) => {
+                      const inOtherGroup = Boolean(r.group_id && r.group_id !== editingGroupId);
+                      const checked = groupForm.member_subject_ids.includes(r.subject_id);
+                      return (
+                        <label
+                          key={r.subject_id}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] cursor-pointer ${
+                            checked
+                              ? 'bg-blue-50 border-blue-300 text-[#1769FF] font-bold'
+                              : 'bg-white dark:bg-[#0F172A] border-[#E2E8F0] dark:border-[#253044]'
+                          } ${inOtherGroup ? 'opacity-40 cursor-not-allowed' : ''}`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={inOtherGroup}
+                            checked={checked}
+                            onChange={(e) => {
+                              setGroupForm((p) => ({
+                                ...p,
+                                member_subject_ids: e.target.checked
+                                  ? [...p.member_subject_ids, r.subject_id]
+                                  : p.member_subject_ids.filter((id) => id !== r.subject_id),
+                              }));
+                            }}
+                          />
+                          <span>{r.subject_name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {!selectedExamTypeId ? (
             <div className="py-8 text-center text-sm text-[#475569]">
               Enable at least one exam in Step 1 first.
@@ -1969,16 +2614,73 @@ const SubjectMaxMarks: React.FC = () => {
             </div>
           ) : (
             <>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29] px-3 py-2">
+                <label className="inline-flex items-center gap-2 text-xs font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={advancedOptionsOpen}
+                    onChange={(e) => setAdvancedOptionsOpen(e.target.checked)}
+                    className="h-4 w-4 rounded"
+                  />
+                  <span>Advanced options</span>
+                </label>
+
+                {!isReadOnly && advancedOptionsOpen && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-semibold text-[#475569] dark:text-[#94A3B8]">
+                      {selectedSubjectIds.length} selected
+                    </span>
+                    <select
+                      value={bulkScaleId}
+                      onChange={(e) => setBulkScaleId(e.target.value)}
+                      className="h-8 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#253044] bg-white dark:bg-[#0F172A] text-xs"
+                    >
+                      <option value="">Same as rulebook scale</option>
+                      {scales.map((sc) => (
+                        <option key={sc.id} value={sc.id}>
+                          {sc.name} ({sc.basis})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={saving || selectedSubjectIds.length === 0}
+                      onClick={handleApplyScaleToSelected}
+                      className="h-8 px-3 rounded-lg border bg-white dark:bg-[#0F172A] text-xs font-bold disabled:opacity-40"
+                    >
+                      Apply scale to selected subjects
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <div className="overflow-x-auto border border-[#E2E8F0] dark:border-[#253044] rounded-xl">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29]">
+                      <th className="p-3 w-8">
+                        <input
+                          type="checkbox"
+                          checked={
+                            draftRows.length > 0 &&
+                            draftRows.every((r) => selectedSubjectIds.includes(r.subject_id))
+                          }
+                          onChange={(e) =>
+                            setSelectedSubjectIds(
+                              e.target.checked ? draftRows.map((r) => r.subject_id) : []
+                            )
+                          }
+                          className="h-4 w-4 rounded"
+                          aria-label="Select all subjects"
+                        />
+                      </th>
                       <th className="p-3 font-bold">Subject</th>
+                      {advancedOptionsOpen && <th className="p-3 font-bold">Kind & Scale</th>}
                       <th className="p-3 font-bold">{t('rulebook.part_template')}</th>
                       <th className="p-3 font-bold">Parts & Max marks</th>
                       <th className="p-3 font-bold">{t('rulebook.row_total')}</th>
                       <th className="p-3 font-bold">{t('rulebook.counts_in_total')}</th>
-                      {activeExamShowPassFail && (
+                      {advancedOptionsOpen && activeExamShowPassFail && (
                         <th
                           className="p-3 font-bold"
                           title={t('rulebook.counts_in_pass_tooltip')}
@@ -1986,13 +2688,15 @@ const SubjectMaxMarks: React.FC = () => {
                           {t('rulebook.counts_in_pass')}
                         </th>
                       )}
-                      <th
-                        className="p-3 font-bold"
-                        title={t('rulebook.alternate_group_tooltip')}
-                      >
-                        {t('rulebook.alternate_group')}
-                      </th>
-                      {activeExamShowPassFail && (
+                      {advancedOptionsOpen && (
+                        <th
+                          className="p-3 font-bold"
+                          title={t('rulebook.alternate_group_tooltip')}
+                        >
+                          {t('rulebook.alternate_group')}
+                        </th>
+                      )}
+                      {advancedOptionsOpen && activeExamShowPassFail && (
                         <th className="p-3 font-bold">{t('rulebook.pass_marks')}</th>
                       )}
                       <th className="p-3 font-bold">Actions</th>
@@ -2005,9 +2709,55 @@ const SubjectMaxMarks: React.FC = () => {
                         return acc + (!Number.isNaN(n) && n > 0 ? n : 0);
                       }, 0);
                       const rowErrors = getRowValidationErrors(row);
+                      const prevRow = rowIdx > 0 ? draftRows[rowIdx - 1] : null;
+                      const grpObj = row.group_id ? activeGroupById.get(row.group_id) || null : null;
+                      const isFirstInGroup = Boolean(grpObj && prevRow?.group_id !== row.group_id);
+                      const colCount = advancedOptionsOpen
+                        ? activeExamShowPassFail
+                          ? 11
+                          : 9
+                        : 7;
+                      const isGradeOnly = row.kind === 'GRADE_ONLY';
+                      const showOwnScaleDropdown =
+                        isGradeOnly || advancedOptionsOpen || row.grade_scale_id != null;
 
                       return (
-                        <tr key={row.subject_id} className="align-top">
+                        <React.Fragment key={row.subject_id}>
+                          {isFirstInGroup && grpObj && (
+                            <tr className="bg-blue-50/70 dark:bg-blue-950/30 border-t-2 border-blue-200 dark:border-blue-800/60">
+                              <td colSpan={colCount} className="px-3 py-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                  <div className="font-bold text-[#1769FF]">
+                                    Group: {grpObj.name_en}
+                                    {grpObj.name_mr ? ` / ${grpObj.name_mr}` : ''}{' '}
+                                    <span className="font-mono text-[10px]">({grpObj.code})</span>
+                                  </div>
+                                  <div className="font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+                                    Group Max Total: {groupRowTotals.get(grpObj.id) ?? 0}
+                                    {grpObj.pass_marks !== null && grpObj.pass_marks !== undefined
+                                      ? ` • Pass: ${grpObj.pass_marks}`
+                                      : ''}
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        <tr className="align-top">
+                          <td className="p-3 w-8">
+                            <input
+                              type="checkbox"
+                              checked={selectedSubjectIds.includes(row.subject_id)}
+                              onChange={(e) =>
+                                setSelectedSubjectIds((prev) =>
+                                  e.target.checked
+                                    ? [...prev, row.subject_id]
+                                    : prev.filter((id) => id !== row.subject_id)
+                                )
+                              }
+                              className="h-4 w-4 rounded"
+                              aria-label={`Select ${row.subject_name}`}
+                            />
+                          </td>
                           <td className="p-3 min-w-[170px]">
                             <div className="font-semibold text-sm text-[#0F172A] dark:text-[#F8FAFC]">
                               {row.subject_name}
@@ -2028,9 +2778,23 @@ const SubjectMaxMarks: React.FC = () => {
                               ))}
                             </div>
                             {row.unassignedWarning && (
-                              <div className="mt-1 text-[11px] text-amber-600 font-semibold flex items-center gap-1">
-                                <AlertTriangle className="h-3 w-3 shrink-0" />
-                                {t('rulebook.unassigned_subject_warning')}
+                              <div className="mt-1 space-y-1">
+                                <div className="text-[11px] text-amber-600 font-semibold flex items-center gap-1">
+                                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                                  {t('rulebook.unassigned_subject_warning')}
+                                </div>
+                                {!isReadOnly && (
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() =>
+                                      handleRemoveUnassignedSubject(row.subject_id, row.subject_name)
+                                    }
+                                    className="h-6 px-2 rounded border border-red-200 text-red-600 text-[11px] font-bold hover:bg-red-50"
+                                  >
+                                    {t('rulebook.remove_from_rulebook')}
+                                  </button>
+                                )}
                               </div>
                             )}
                             {rowErrors.length > 0 && (
@@ -2043,6 +2807,52 @@ const SubjectMaxMarks: React.FC = () => {
                               </div>
                             )}
                           </td>
+                          {advancedOptionsOpen && (
+                            <td className="p-3 min-w-[140px] space-y-1">
+                              <select
+                                value={row.kind}
+                                disabled={isReadOnly || saving || Boolean(row.group_id)}
+                                onChange={(e) => {
+                                  const nextKind = e.target.value as 'SCORED' | 'GRADE_ONLY';
+                                  updateSubjectRuleAcrossExams(row.subject_id, {
+                                    kind: nextKind,
+                                    counts_in_total: nextKind === 'GRADE_ONLY' ? false : row.counts_in_total,
+                                    counts_in_pass: nextKind === 'GRADE_ONLY' ? false : row.counts_in_pass,
+                                  });
+                                }}
+                                className="w-full h-8 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29] text-xs"
+                              >
+                                <option value="SCORED">Scored</option>
+                                <option value="GRADE_ONLY">Grade only</option>
+                              </select>
+                              {showOwnScaleDropdown && (
+                                <div className="space-y-1">
+                                  <div className="text-[10px] font-semibold text-[#475569] dark:text-[#94A3B8]">
+                                    Own grade scale {isGradeOnly ? '(required)' : '(optional)'}
+                                  </div>
+                                  <select
+                                    value={row.grade_scale_id ?? ''}
+                                    disabled={isReadOnly || saving}
+                                    onChange={(e) =>
+                                      updateSubjectRuleAcrossExams(row.subject_id, {
+                                        grade_scale_id: e.target.value ? Number(e.target.value) : null,
+                                      })
+                                    }
+                                    className="w-full h-8 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#253044] bg-white dark:bg-[#0F172A] text-xs"
+                                  >
+                                    <option value="">
+                                      {isGradeOnly ? 'Select scale...' : 'Same as rulebook scale'}
+                                    </option>
+                                    {scales.map((sc) => (
+                                      <option key={sc.id} value={sc.id}>
+                                        {sc.name} ({sc.basis})
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
+                            </td>
+                          )}
                           <td className="p-3">
                             <select
                               value={row.template}
@@ -2059,7 +2869,9 @@ const SubjectMaxMarks: React.FC = () => {
                               <option value="ACTIVITY">{t('rulebook.template_activity')}</option>
                               <option value="SINGLE">{t('rulebook.template_single')}</option>
                               <option value="NONE">{t('rulebook.template_none')}</option>
-                              {row.template === 'CUSTOM' && <option value="CUSTOM">Custom</option>}
+                              {row.template === 'CUSTOM' && (
+                                <option value="CUSTOM">Custom parts</option>
+                              )}
                             </select>
                           </td>
                           <td className="p-3">
@@ -2125,7 +2937,7 @@ const SubjectMaxMarks: React.FC = () => {
                               className="h-4 w-4 rounded disabled:opacity-50"
                             />
                           </td>
-                          {activeExamShowPassFail && (
+                          {advancedOptionsOpen && activeExamShowPassFail && (
                             <td className="p-3">
                               <input
                                 type="checkbox"
@@ -2142,80 +2954,82 @@ const SubjectMaxMarks: React.FC = () => {
                               />
                             </td>
                           )}
-                          <td className="p-3 min-w-[140px]">
-                            {(() => {
-                              const trimmedSlot = row.slot_code.trim();
-                              const isCustomMode =
-                                Boolean(customSlotSubjects[row.subject_id]) ||
-                                (trimmedSlot !== '' && trimmedSlot !== 'SECOND_LANG');
-                              const selectVal = isCustomMode
-                                ? '__CUSTOM__'
-                                : trimmedSlot === 'SECOND_LANG'
-                                ? 'SECOND_LANG'
-                                : '';
-                              return (
-                                <div className="space-y-1">
-                                  <select
-                                    value={selectVal}
-                                    disabled={isReadOnly || saving}
-                                    title={t('rulebook.alternate_group_tooltip')}
-                                    aria-label={`${row.subject_name} ${t('rulebook.alternate_group')}`}
-                                    onChange={(e) => {
-                                      const v = e.target.value;
-                                      if (v === '__CUSTOM__') {
-                                        setCustomSlotSubjects((prev) => ({
-                                          ...prev,
-                                          [row.subject_id]: true,
-                                        }));
-                                        if (trimmedSlot === 'SECOND_LANG') {
+                          {advancedOptionsOpen && (
+                            <td className="p-3 min-w-[140px]">
+                              {(() => {
+                                const trimmedSlot = row.slot_code.trim();
+                                const isCustomMode =
+                                  Boolean(customSlotSubjects[row.subject_id]) ||
+                                  (trimmedSlot !== '' && trimmedSlot !== 'SECOND_LANG');
+                                const selectVal = isCustomMode
+                                  ? '__CUSTOM__'
+                                  : trimmedSlot === 'SECOND_LANG'
+                                  ? 'SECOND_LANG'
+                                  : '';
+                                return (
+                                  <div className="space-y-1">
+                                    <select
+                                      value={selectVal}
+                                      disabled={isReadOnly || saving}
+                                      title={t('rulebook.alternate_group_tooltip')}
+                                      aria-label={`${row.subject_name} ${t('rulebook.alternate_group')}`}
+                                      onChange={(e) => {
+                                        const v = e.target.value;
+                                        if (v === '__CUSTOM__') {
+                                          setCustomSlotSubjects((prev) => ({
+                                            ...prev,
+                                            [row.subject_id]: true,
+                                          }));
+                                          if (trimmedSlot === 'SECOND_LANG') {
+                                            updateSubjectRuleAcrossExams(row.subject_id, {
+                                              slot_code: '',
+                                            });
+                                          }
+                                        } else {
+                                          setCustomSlotSubjects((prev) => ({
+                                            ...prev,
+                                            [row.subject_id]: false,
+                                          }));
                                           updateSubjectRuleAcrossExams(row.subject_id, {
-                                            slot_code: '',
+                                            slot_code: v,
                                           });
                                         }
-                                      } else {
-                                        setCustomSlotSubjects((prev) => ({
-                                          ...prev,
-                                          [row.subject_id]: false,
-                                        }));
-                                        updateSubjectRuleAcrossExams(row.subject_id, {
-                                          slot_code: v,
-                                        });
-                                      }
-                                    }}
-                                    className="w-full h-8 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29] text-xs"
-                                  >
-                                    <option value="">{t('rulebook.alternate_none')}</option>
-                                    <option value="SECOND_LANG">{t('rulebook.alternate_second_lang')}</option>
-                                    <option value="__CUSTOM__">{t('rulebook.alternate_custom')}</option>
-                                  </select>
-                                  {isCustomMode && (
-                                    <input
-                                      type="text"
-                                      maxLength={30}
-                                      disabled={isReadOnly || saving}
-                                      value={row.slot_code}
-                                      placeholder="e.g. OPT_LANG"
-                                      onChange={(e) =>
-                                        updateSubjectRuleAcrossExams(row.subject_id, {
-                                          slot_code: e.target.value.toUpperCase(),
-                                        })
-                                      }
-                                      className="w-full h-7 px-2 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0F172A] text-xs font-mono"
-                                    />
-                                  )}
-                                </div>
-                              );
-                            })()}
-                          </td>
-                          {activeExamShowPassFail && (
+                                      }}
+                                      className="w-full h-8 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29] text-xs"
+                                    >
+                                      <option value="">{t('rulebook.alternate_none')}</option>
+                                      <option value="SECOND_LANG">{t('rulebook.alternate_second_lang')}</option>
+                                      <option value="__CUSTOM__">{t('rulebook.alternate_custom')}</option>
+                                    </select>
+                                    {isCustomMode && (
+                                      <input
+                                        type="text"
+                                        maxLength={30}
+                                        disabled={isReadOnly || saving}
+                                        value={row.slot_code}
+                                        placeholder="e.g. OPT_LANG"
+                                        onChange={(e) =>
+                                          updateSubjectRuleAcrossExams(row.subject_id, {
+                                            slot_code: e.target.value.toUpperCase(),
+                                          })
+                                        }
+                                        className="w-full h-7 px-2 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0F172A] text-xs font-mono"
+                                      />
+                                    )}
+                                  </div>
+                                );
+                              })()}
+                            </td>
+                          )}
+                          {advancedOptionsOpen && activeExamShowPassFail && (
                             <td className="p-3">
                               <input
                                 type="number"
                                 min={0}
                                 disabled={isReadOnly || saving}
                                 value={row.pass_marks}
-                                placeholder={t('rulebook.pass_marks_hint')}
-                                title={t('rulebook.pass_marks_hint')}
+                                placeholder={`${activeScheme.pass_percent}% of total`}
+                                title={`${activeScheme.pass_percent}% of total`}
                                 onChange={(e) =>
                                   updateSubjectRuleAcrossExams(row.subject_id, {
                                     pass_marks: e.target.value,
@@ -2265,6 +3079,7 @@ const SubjectMaxMarks: React.FC = () => {
                             )}
                           </td>
                         </tr>
+                        </React.Fragment>
                       );
                     })}
                   </tbody>
@@ -2615,9 +3430,20 @@ const SubjectMaxMarks: React.FC = () => {
       {/* STEP 4: GRADE TABLE AND PASS RULE */}
       {step === 4 && (
         <div className="rounded-2xl border border-[#E2E8F0] dark:border-[#253044] bg-white dark:bg-[#10151F] p-5 space-y-4">
+          <div>
+            <h2 className="font-heading text-base font-bold">
+              Grade table for this standard
+            </h2>
+            <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
+              Used for all exams (Unit and Semester) unless an exam or a subject has its own table
+            </p>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
             <div>
-              <label className="block text-xs font-bold mb-1">{t('rulebook.scale_select')}</label>
+              <label className="block text-xs font-bold mb-1">
+                Grade table (percent)
+              </label>
               <select
                 value={activeScheme.overall_scale_id ?? ''}
                 disabled={isReadOnly || saving}
@@ -2625,43 +3451,102 @@ const SubjectMaxMarks: React.FC = () => {
                 className="w-full h-10 px-3 rounded-xl border border-[#E2E8F0] dark:border-[#253044] text-sm"
               >
                 <option value="">Select scale</option>
-                {scales.map((sc) => (
+                {percentScales.map((sc) => (
                   <option key={sc.id} value={sc.id}>
-                    {sc.name} ({sc.basis})
+                    {sc.name}
                   </option>
                 ))}
               </select>
             </div>
             <div>
               <label className="block text-xs font-bold mb-1">{t('rulebook.pass_percent')}</label>
-              <input
-                type="number"
-                value={activeScheme.pass_percent}
-                disabled={isReadOnly || saving}
-                onChange={(e) =>
-                  resultSchemesApi
-                    .update(activeScheme.id, { pass_percent: Number(e.target.value) })
-                    .then(setActiveScheme)
-                    .catch((err) =>
-                      toast.error(getApiErrorMessage(err, 'Failed to update pass percentage'))
-                    )
-                }
-                className="w-full h-10 px-3 rounded-xl border border-[#E2E8F0] dark:border-[#253044] text-sm"
-              />
-            </div>
-            {!isReadOnly && (
-              <div className="flex flex-wrap gap-2">
-                {!stdA1ScaleExists && (
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={passPercentInput}
+                  disabled={isReadOnly || saving}
+                  onChange={(e) => setPassPercentInput(e.target.value)}
+                  onBlur={handleCommitPassPercent}
+                  className="w-full h-10 px-3 rounded-xl border border-[#E2E8F0] dark:border-[#253044] text-sm"
+                />
+                {!isReadOnly && (
                   <button
                     type="button"
-                    onClick={handleCreateStdA1ToDScale}
+                    onClick={handleCommitPassPercent}
                     disabled={saving}
-                    className="h-10 px-4 rounded-xl bg-[#1769FF] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                    className="h-10 px-3 rounded-xl border text-xs font-bold whitespace-nowrap"
                   >
-                    <Plus className="h-4 w-4" />
-                    {t('rulebook.create_std_a1_d_scale')}
+                    Save
                   </button>
                 )}
+              </div>
+            </div>
+            {!isReadOnly && (
+              <div className="flex flex-wrap gap-2 items-end">
+                {(() => {
+                  const missingPresets: { key: string; label: string; run: () => void }[] = [];
+                  if (!stdA1ScaleExists) {
+                    missingPresets.push({
+                      key: 'STD_1_8',
+                      label: 'Standard A1 to D scale (Std 1-8)',
+                      run: () => handleCreateStdA1ToDScale(),
+                    });
+                  }
+                  if (!std9AEExists) {
+                    missingPresets.push({
+                      key: 'STD_9_OVERALL_A_E',
+                      label: 'Std 9 A to E scale',
+                      run: () => handleCreatePresetScale('STD_9_OVERALL_A_E', 'PERCENT', STD_A_E_BANDS, true),
+                    });
+                  }
+                  if (!std910UnitExists) {
+                    missingPresets.push({
+                      key: 'STD_9_10_UNIT',
+                      label: 'Std 9 and 10 unit scale (percent)',
+                      run: () => handleCreatePresetScale('STD_9_10_UNIT', 'PERCENT', STD_9_10_UNIT_BANDS, false),
+                    });
+                  }
+                  if (!ws50Exists) {
+                    missingPresets.push({
+                      key: 'STD_9_WS_50',
+                      label: 'W.S. 50 Marks',
+                      run: () => handleCreatePresetScale('STD_9_WS_50', 'MARKS', WS_50_BANDS, false),
+                    });
+                  }
+                  if (!rspPe100Exists) {
+                    missingPresets.push({
+                      key: 'STD_9_RSP_PE_100',
+                      label: 'R.S.P/PE 100 Marks',
+                      run: () => handleCreatePresetScale('STD_9_RSP_PE_100', 'MARKS', ACTIVITY_100_BANDS, false),
+                    });
+                  }
+                  return missingPresets.length > 0 ? (
+                    <div className="flex-1 min-w-[200px]">
+                      <label className="block text-xs font-bold mb-1">Add a standard table</label>
+                      <select
+                        value={selectedPresetScale}
+                        disabled={saving}
+                        onChange={(e) => {
+                          const k = e.target.value;
+                          setSelectedPresetScale('');
+                          const found = missingPresets.find((p) => p.key === k);
+                          if (found) found.run();
+                        }}
+                        className="w-full h-10 px-3 rounded-xl border border-[#E2E8F0] dark:border-[#253044] text-xs font-semibold"
+                      >
+                        <option value="">Add a standard table...</option>
+                        {missingPresets.map((p) => (
+                          <option key={p.key} value={p.key}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : null;
+                })()}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -2677,6 +3562,15 @@ const SubjectMaxMarks: React.FC = () => {
               </div>
             )}
           </div>
+
+          {(passPercentInput.trim() === '' || Number(passPercentInput) <= 0) && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                Pass percentage is 0 or empty. Subjects without their own pass marks use this value, so students would never fail those subjects.
+              </span>
+            </div>
+          )}
 
           {bandWarnings.length > 0 && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 space-y-1">
@@ -2809,10 +3703,6 @@ const SubjectMaxMarks: React.FC = () => {
                 </button>
               </div>
             )}
-
-            <p className="text-xs text-[#475569] dark:text-[#94A3B8] pt-1">
-              {t('rulebook.grade_scale_note')}
-            </p>
           </div>
         </div>
       )}
@@ -2820,6 +3710,93 @@ const SubjectMaxMarks: React.FC = () => {
       {/* STEP 5: CHECK & ACTIVATE */}
       {step === 5 && (
         <div className="space-y-5">
+          {/* Plain-language Summary */}
+          <div className="rounded-2xl border border-[#E2E8F0] dark:border-[#253044] bg-white dark:bg-[#10151F] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-heading text-base font-bold">Summary</h2>
+              <span className="text-xs text-[#475569] dark:text-[#94A3B8]">
+                {(() => {
+                  const fe = activeScheme.exams.find((e) => e.is_final);
+                  if (!fe) return 'Final result rule: Not selected';
+                  const fname = examNameById.get(fe.exam_type_id) || `Exam ${fe.exam_type_id}`;
+                  return fe.kind === 'DERIVED'
+                    ? `Final result rule: ${fname} (${fe.method || 'Calculated'})`
+                    : `Final result rule: ${fname} only`;
+                })()}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {activeScheme.exams.map((ex) => {
+                const summary = buildExamSummary(
+                  activeScheme,
+                  ex,
+                  scales,
+                  examNameById,
+                  subjectNameById,
+                );
+
+                if (summary.isDerived) {
+                  return (
+                    <div
+                      key={summary.examTypeId}
+                      className="rounded-xl border border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29] p-4 space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-sm">{summary.examName}</span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold">
+                          {summary.isFinal ? 'Final result' : 'Calculated'}
+                        </span>
+                      </div>
+                      <div className="text-[#475569] dark:text-[#94A3B8]">
+                        Method: <span className="font-semibold text-[#0F172A] dark:text-[#F8FAFC]">{summary.method}</span>{' '}
+                        {summary.sourceNames.length > 0 ? `from ${summary.sourceNames.join(' + ')}` : ''}
+                      </div>
+                      <div>{summary.overallGradeLine}</div>
+                      {summary.ownGradeTablesLine && (
+                        <div className="text-[#475569] dark:text-[#94A3B8]">{summary.ownGradeTablesLine}</div>
+                      )}
+                      {summary.subjectGradesLine && (
+                        <div className="text-[#475569] dark:text-[#94A3B8]">{summary.subjectGradesLine}</div>
+                      )}
+                      <div>{summary.passFailLine}</div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    key={summary.examTypeId}
+                    className="rounded-xl border border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29] p-4 space-y-2 text-xs"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-sm">{summary.examName}</span>
+                      <span className="font-bold text-[#1769FF]">
+                        Grand total: {summary.grandMax} ({summary.rankBasis === 'TOTAL' ? 'Total' : 'Percent'} basis)
+                      </span>
+                    </div>
+                    <div className="text-[#475569] dark:text-[#94A3B8]">
+                      Subjects: {summary.itemLines.length > 0 ? summary.itemLines.join(', ') : 'No parts configured'}
+                    </div>
+                    <div>{summary.overallGradeLine}</div>
+                    {summary.ownGradeTablesLine && (
+                      <div className="text-[#475569] dark:text-[#94A3B8]">{summary.ownGradeTablesLine}</div>
+                    )}
+                    {summary.subjectGradesLine && (
+                      <div className="text-[#475569] dark:text-[#94A3B8]">{summary.subjectGradesLine}</div>
+                    )}
+                    <div>{summary.passFailLine}</div>
+                    {ex.show_pass_fail !== false && (
+                      <div className="text-[#475569] dark:text-[#94A3B8]">
+                        Can fail student: {summary.passRules.length > 0 ? summary.passRules.join(', ') : 'None'}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Validation & Activate */}
           <div className="rounded-2xl border border-[#E2E8F0] dark:border-[#253044] bg-white dark:bg-[#10151F] p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2970,6 +3947,24 @@ const SubjectMaxMarks: React.FC = () => {
                   {testOutput.overall.total_max} ({testOutput.overall.percentage ?? '—'}%) • Grade:{' '}
                   {testOutput.overall.grade ?? '—'} • Result: {testOutput.overall.result_status}
                 </div>
+                {Array.isArray(testOutput.groups) && testOutput.groups.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                    {testOutput.groups.map((gr: any) => (
+                      <div
+                        key={gr.group_id}
+                        className="rounded-lg border border-blue-200 dark:border-blue-800/60 bg-blue-50/40 dark:bg-blue-950/20 px-3 py-2 flex items-center justify-between"
+                      >
+                        <span className="font-bold truncate mr-2">
+                          {gr.name_en} (Group)
+                        </span>
+                        <span>
+                          {gr.marks_obtained ?? '—'}/{gr.total_marks} • {gr.grade ?? '—'} •{' '}
+                          <span className="font-bold">{gr.status}</span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {Array.isArray(testOutput.subjects) && testOutput.subjects.length > 0 && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
                     {testOutput.subjects.map((sr: any) => (
