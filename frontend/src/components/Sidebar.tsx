@@ -113,6 +113,14 @@ const Sidebar: React.FC = () => {
           icon: Clock,
           roles: ['ADMIN', 'TEACHER'],
         },
+        // Delegate-only: Timetable Management (ADMIN already uses /timetable)
+        {
+          to: '/timetable/manage',
+          label: t('delegations.timetable_manage') || 'Timetable Management',
+          icon: Clock,
+          roles: [],
+          moduleKey: 'TIMETABLE',
+        },
         // ADMIN / Delegate: Substitute Management
         {
           to: '/admin/substitute',
