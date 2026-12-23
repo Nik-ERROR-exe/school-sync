@@ -32,6 +32,18 @@ class ResultCellComponentOut(BaseModel):
     mark_status: str = "ENTERED"
 
 
+class ResultCellGroupOut(BaseModel):
+    group_id: int
+    code: str
+    name_en: str
+    name_mr: Optional[str] = None
+    marks_obtained: Optional[float] = None
+    total_marks: Optional[float] = None
+    percentage: Optional[float] = None
+    grade: Optional[str] = None
+    status: Optional[str] = None
+
+
 class ResultCellSubjectResponse(BaseModel):
     student_id: int
     subject_id: int
@@ -43,3 +55,4 @@ class ResultCellSubjectResponse(BaseModel):
     grade: Optional[str] = None
     status: Optional[str] = None
     result_id: Optional[int] = None
+    group_result: Optional[ResultCellGroupOut] = None

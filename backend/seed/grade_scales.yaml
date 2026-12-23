@@ -103,6 +103,35 @@ scales:
         is_fail: true
         sort_order: 5
 
+  - name: STD_9_10_UNIT
+    basis: PERCENT
+    bands:
+      - grade: A
+        min_value: 75
+        remark: Excellent
+        is_fail: false
+        sort_order: 1
+      - grade: B
+        min_value: 60
+        remark: Very Good
+        is_fail: false
+        sort_order: 2
+      - grade: C
+        min_value: 49
+        remark: Good
+        is_fail: false
+        sort_order: 3
+      - grade: D
+        min_value: 35
+        remark: Average
+        is_fail: false
+        sort_order: 4
+      - grade: E
+        min_value: 0
+        remark: Unsatisfactory
+        is_fail: false
+        sort_order: 5
+
   - name: STD_9_WS
     basis: MARKS
     bands:

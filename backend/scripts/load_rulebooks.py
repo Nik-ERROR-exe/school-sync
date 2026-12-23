@@ -34,6 +34,7 @@ from app.models.result_scheme import (
     SchemeExam,
     SchemeExamSource,
     SchemeSubject,
+    SchemeSubjectGroup,
 )
 from app.models.subject import Subject
 
@@ -43,7 +44,7 @@ DEFAULT_SEED_DIR = BACKEND_DIR / "seed"
 SUBJECT_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
     ("maths", "mathematics", "math"),
     ("work experience", "karyanubhav", "work_experience"),
-    ("water safety", "jal suraksha", "ws", "w.s"),
+    ("water safety", "jal suraksha", "ws", "w.s", "w.s."),
     ("pe", "p.e", "sharirik shikshan", "physical education"),
     ("art", "drawing", "kala", "kalaa"),
     ("r.s.p", "rsp"),
@@ -173,10 +174,12 @@ async def load_rulebooks(
     missing_exam_set: list[str] = []
     for spec in rulebook_specs:
         for s in spec.get("subjects", []):
+            if s.get("optional", False):
+                continue
             if _norm(s["name"]) not in subject_lookup and s["name"] not in missing_subj_set:
                 missing_subj_set.append(s["name"])
         for e in spec.get("exams", []):
-            if not e.get("enabled", True):
+            if not e.get("enabled", True) or e.get("quick_setup_only", False):
                 continue
             if _norm(e["exam_type"]) not in exam_type_lookup and e["exam_type"] not in missing_exam_set:
                 missing_exam_set.append(e["exam_type"])
@@ -284,7 +287,11 @@ async def load_rulebooks(
         # Create SchemeExams (skip disabled exams)
         exam_by_name: dict[str, SchemeExam] = {}
         direct_exams: list[SchemeExam] = []
-        enabled_exams = [e for e in spec.get("exams", []) if e.get("enabled", True)]
+        enabled_exams = [
+            e
+            for e in spec.get("exams", [])
+            if e.get("enabled", True) and not e.get("quick_setup_only", False)
+        ]
         for idx, ex_spec in enumerate(enabled_exams, start=1):
             et = exam_type_lookup[_norm(ex_spec["exam_type"])]
             ex_scale_name = ex_spec.get("grade_scale")
@@ -349,11 +356,42 @@ async def load_rulebooks(
                         )
                     )
 
+        # Create SchemeSubjectGroups (if any)
+        group_by_code: dict[str, SchemeSubjectGroup] = {}
+        for g_idx, grp_spec in enumerate(spec.get("groups", []), start=1):
+            grp_code = grp_spec["code"].strip().upper()
+            grp = SchemeSubjectGroup(
+                scheme_id=scheme.id,
+                code=grp_code,
+                name_en=grp_spec["name_en"],
+                name_mr=grp_spec.get("name_mr"),
+                counts_in_total=bool(grp_spec.get("counts_in_total", True)),
+                counts_in_pass=bool(grp_spec.get("counts_in_pass", True)),
+                pass_percent=(
+                    Decimal(str(grp_spec["pass_percent"]))
+                    if grp_spec.get("pass_percent") is not None
+                    else None
+                ),
+                pass_marks=(
+                    Decimal(str(grp_spec["pass_marks"]))
+                    if grp_spec.get("pass_marks") is not None
+                    else None
+                ),
+                display_order=int(grp_spec.get("display_order", g_idx)),
+            )
+            session.add(grp)
+            await session.flush()
+            group_by_code[grp_code] = grp
+
         # Create SchemeSubjects & SchemeComponents on each DIRECT exam
         for idx, subj_spec in enumerate(spec.get("subjects", []), start=1):
-            db_subj = subject_lookup[_norm(subj_spec["name"])]
+            db_subj = subject_lookup.get(_norm(subj_spec["name"]))
+            if db_subj is None:
+                continue
             subj_scale_name = subj_spec.get("grade_scale")
             subj_scale = scale_by_name.get(subj_scale_name) if subj_scale_name else None
+            grp_code = subj_spec.get("group_code")
+            grp_obj = group_by_code.get(grp_code.strip().upper()) if grp_code else None
 
             session.add(
                 SchemeSubject(
@@ -379,6 +417,7 @@ async def load_rulebooks(
                     ),
                     counts_in_pass=bool(subj_spec.get("counts_in_pass", True)),
                     grade_scale_id=subj_scale.id if subj_scale else None,
+                    group_id=grp_obj.id if grp_obj else None,
                     display_order=int(subj_spec.get("display_order", idx)),
                 )
             )

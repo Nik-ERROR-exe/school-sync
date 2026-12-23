@@ -7,20 +7,32 @@ rounding_mode: HALF_UP
 rank_scope: SECTION
 rank_basis: PERCENT
 rank_include_failed: true
-missing_source_policy: TREAT_AS_ZERO
+missing_source_policy: USE_AVAILABLE
 
 exams:
-  - exam_type: Semester 1
+  - exam_type: Unit Test 1
+    quick_setup_only: true
     kind: DIRECT
     display_order: 1
-  - exam_type: Semester 2
+    show_pass_fail: false
+  - exam_type: Unit Test 2
+    quick_setup_only: true
     kind: DIRECT
     display_order: 2
+    show_pass_fail: false
+  - exam_type: Semester 1
+    kind: DIRECT
+    display_order: 3
+    show_pass_fail: true
+  - exam_type: Semester 2
+    kind: DIRECT
+    display_order: 4
     is_final: true
+    show_pass_fail: true
   - exam_type: PAT
     enabled: false
     kind: DERIVED
-    display_order: 3
+    display_order: 5
     method: COMPONENT_SUBSET
     sources:
       - Semester 2
@@ -31,86 +43,127 @@ exams:
 
 subjects:
   - name: Marathi
+    code: MAR
     kind: SCORED
     counts_in_total: true
     counts_in_pass: true
     max_marks: 100
     display_order: 1
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
-      - { code: AKARIKH, label: Akarikh, max_marks: 40 }
-      - { code: ORAL, label: Oral, max_marks: 10 }
-      - { code: WRITTEN, label: Written, max_marks: 50 }
+      - { code: AKARIKH, label: आकारिक / Akarik, max_marks: 40 }
+      - { code: ORAL, label: तोंडी / Oral, max_marks: 10 }
+      - { code: WRITTEN, label: लेखी / Written, max_marks: 50 }
   - name: Hindi
+    code: HIN
     kind: SCORED
+    slot_code: SECOND_LANG
     counts_in_total: true
     counts_in_pass: true
     max_marks: 100
     display_order: 2
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
-      - { code: AKARIKH, label: Akarikh, max_marks: 40 }
-      - { code: ORAL, label: Oral, max_marks: 10 }
-      - { code: WRITTEN, label: Written, max_marks: 50 }
-  - name: English
+      - { code: AKARIKH, label: आकारिक / Akarik, max_marks: 40 }
+      - { code: ORAL, label: तोंडी / Oral, max_marks: 10 }
+      - { code: WRITTEN, label: लेखी / Written, max_marks: 50 }
+  - name: Sanskrit
+    code: SAN
+    optional: true
     kind: SCORED
+    slot_code: SECOND_LANG
     counts_in_total: true
     counts_in_pass: true
     max_marks: 100
     display_order: 3
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
-      - { code: AKARIKH, label: Akarikh, max_marks: 40 }
-      - { code: ORAL, label: Oral, max_marks: 10 }
-      - { code: WRITTEN, label: Written, max_marks: 50 }
-  - name: Mathematics
+      - { code: AKARIKH, label: आकारिक / Akarik, max_marks: 40 }
+      - { code: ORAL, label: तोंडी / Oral, max_marks: 10 }
+      - { code: WRITTEN, label: लेखी / Written, max_marks: 50 }
+  - name: English
+    code: ENG
     kind: SCORED
     counts_in_total: true
     counts_in_pass: true
     max_marks: 100
     display_order: 4
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
-      - { code: AKARIKH, label: Akarikh, max_marks: 40 }
-      - { code: ORAL, label: Oral, max_marks: 10 }
-      - { code: WRITTEN, label: Written, max_marks: 50 }
-  - name: Science
+      - { code: AKARIKH, label: आकारिक / Akarik, max_marks: 40 }
+      - { code: ORAL, label: तोंडी / Oral, max_marks: 10 }
+      - { code: WRITTEN, label: लेखी / Written, max_marks: 50 }
+  - name: Mathematics
+    code: MATH
     kind: SCORED
     counts_in_total: true
     counts_in_pass: true
     max_marks: 100
     display_order: 5
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
-      - { code: AKARIKH, label: Akarikh, max_marks: 40 }
-      - { code: ORAL, label: Oral, max_marks: 10 }
-      - { code: WRITTEN, label: Written, max_marks: 50 }
-  - name: Social Science
+      - { code: AKARIKH, label: आकारिक / Akarik, max_marks: 40 }
+      - { code: ORAL, label: तोंडी / Oral, max_marks: 10 }
+      - { code: WRITTEN, label: लेखी / Written, max_marks: 50 }
+  - name: Science
+    code: SCI
     kind: SCORED
     counts_in_total: true
     counts_in_pass: true
     max_marks: 100
     display_order: 6
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
-      - { code: AKARIKH, label: Akarikh, max_marks: 40 }
-      - { code: ORAL, label: Oral, max_marks: 10 }
-      - { code: WRITTEN, label: Written, max_marks: 50 }
-  - name: Drawing
+      - { code: AKARIKH, label: आकारिक / Akarik, max_marks: 40 }
+      - { code: ORAL, label: तोंडी / Oral, max_marks: 10 }
+      - { code: WRITTEN, label: लेखी / Written, max_marks: 50 }
+  - name: Social Science
+    code: S-SCI
     kind: SCORED
     counts_in_total: true
-    counts_in_pass: false
+    counts_in_pass: true
     max_marks: 100
     display_order: 7
+    unit_components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 20 }
     components:
-      - { code: TOTAL, label: Total, max_marks: 100 }
-  - name: Karyanubhav
+      - { code: AKARIKH, label: आकारिक / Akarik, max_marks: 40 }
+      - { code: ORAL, label: तोंडी / Oral, max_marks: 10 }
+      - { code: WRITTEN, label: लेखी / Written, max_marks: 50 }
+  - name: Drawing
+    code: DRAW
+    alt_codes: [KALAA]
     kind: SCORED
     counts_in_total: true
     counts_in_pass: false
     max_marks: 100
     display_order: 8
+    unit_components: []
     components:
-      - { code: TOTAL, label: Total, max_marks: 100 }
-  - name: Sharirik Shikshan
+      - { code: TOTAL, label: एकूण / Total, max_marks: 100 }
+  - name: Karyanubhav
+    code: KARY
     kind: SCORED
     counts_in_total: true
     counts_in_pass: false
     max_marks: 100
     display_order: 9
+    unit_components: []
     components:
-      - { code: TOTAL, label: Total, max_marks: 100 }
+      - { code: TOTAL, label: एकूण / Total, max_marks: 100 }
+  - name: Sharirik Shikshan
+    code: SHAR
+    kind: SCORED
+    counts_in_total: true
+    counts_in_pass: false
+    max_marks: 100
+    display_order: 10
+    unit_components: []
+    components:
+      - { code: TOTAL, label: एकूण / Total, max_marks: 100 }

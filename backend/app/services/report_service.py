@@ -123,6 +123,246 @@ def generate_results_pdf(results: List[Result], school_name: str = "SchoolSync A
     buffer.seek(0)
     return buffer
 
+def _write_grouped_excel_sheet(
+    ws,
+    payload: dict,
+    *,
+    title_font: Font,
+    subtitle_font: Font,
+    group_font: Font,
+    sub_font: Font,
+    data_font: Font,
+    bold_font: Font,
+    group_fill: PatternFill,
+    sub_fill: PatternFill,
+    alt_fill: PatternFill,
+    subtotal_fill: PatternFill,
+    center: Alignment,
+    left: Alignment,
+    thin_border: Border,
+) -> None:
+    """Write Excel sheet with 3-row group headers, group summary cols, and trailing grade-only cols."""
+    school_name = payload.get("school_name") or "School"
+    class_display = payload.get("class_display") or ""
+    exam_name = payload.get("exam_name") or ""
+    subjects = payload.get("subjects") or []
+    groups = payload.get("groups") or []
+    students = payload.get("students") or []
+    show_pass_fail = bool(payload.get("show_pass_fail", True))
+    academic_year = get_current_academic_year()
+
+    group_by_id = {g.get("group_id"): g for g in groups if g.get("group_id") is not None}
+    scored_subjects = [s for s in subjects if s.get("kind") != "GRADE_ONLY"]
+    grade_only_subjects = [s for s in subjects if s.get("kind") == "GRADE_ONLY"]
+
+    grp_summary_labels = ["Total", "Grade", "Result"] if show_pass_fail else ["Total"]
+    overall_labels = ["Total", "%", "Grade", "Result"] if show_pass_fail else ["Total", "%", "Grade"]
+
+    blocks: list[dict] = []
+    seen_groups: set[int] = set()
+    for subj in scored_subjects:
+        gid = subj.get("group_id")
+        if gid is not None and gid in group_by_id:
+            if gid in seen_groups:
+                continue
+            seen_groups.add(gid)
+            members = [m for m in scored_subjects if m.get("group_id") == gid]
+            span = sum(len(m.get("components") or []) + 1 for m in members) + len(grp_summary_labels)
+            blocks.append({"type": "group", "group": group_by_id[gid], "members": members, "span": span})
+        else:
+            span = len(subj.get("components") or []) + 1
+            blocks.append({"type": "single", "subject": subj, "span": span})
+
+    leading_cols = 2
+    scored_cols = sum(b["span"] for b in blocks)
+    overall_cols = len(overall_labels)
+    grade_only_col_span = 2 if show_pass_fail else 1
+    grade_only_cols = len(grade_only_subjects) * grade_only_col_span
+    total_cols = leading_cols + scored_cols + overall_cols + grade_only_cols
+    last_col_letter = get_column_letter(total_cols)
+
+    ws.merge_cells(f"A1:{last_col_letter}1")
+    ws["A1"] = school_name
+    ws["A1"].font = title_font
+    ws["A1"].alignment = center
+    ws.row_dimensions[1].height = 28
+
+    ws.merge_cells(f"A2:{last_col_letter}2")
+    parts = [p for p in [f"Class: {class_display}" if class_display else "", exam_name, f"AY {academic_year}" if academic_year else ""] if p]
+    ws["A2"] = "  •  ".join(parts)
+    ws["A2"].font = subtitle_font
+    ws["A2"].alignment = center
+    ws.row_dimensions[2].height = 20
+
+    row_top, row_mid, row_sub = 3, 4, 5
+    ws.cell(row=row_top, column=1, value="Roll No")
+    ws.merge_cells(start_row=row_top, start_column=1, end_row=row_sub, end_column=1)
+    ws.cell(row=row_top, column=2, value="Student Name")
+    ws.merge_cells(start_row=row_top, start_column=2, end_row=row_sub, end_column=2)
+
+    col = leading_cols + 1
+    subtotal_col_indices: list[int] = []
+    comp_col_widths: list[tuple[int, float]] = []
+
+    for blk in blocks:
+        if blk["type"] == "group":
+            grp = blk["group"]
+            span = blk["span"]
+            ws.cell(row=row_top, column=col, value=grp.get("name_en") or grp.get("code") or "Group")
+            if span > 1:
+                ws.merge_cells(start_row=row_top, start_column=col, end_row=row_top, end_column=col + span - 1)
+            mcol = col
+            for m in blk["members"]:
+                m_comps = m.get("components") or []
+                m_span = len(m_comps) + 1
+                ws.cell(row=row_mid, column=mcol, value=m.get("name") or "")
+                if m_span > 1:
+                    ws.merge_cells(start_row=row_mid, start_column=mcol, end_row=row_mid, end_column=mcol + m_span - 1)
+                for c in m_comps:
+                    lbl = c.get("label") or c.get("code") or ""
+                    mx = c.get("max_marks")
+                    ws.cell(row=row_sub, column=mcol, value=f"{lbl}\n/{mx:g}" if isinstance(mx, (int, float)) else lbl)
+                    comp_col_widths.append((mcol, 10))
+                    mcol += 1
+                ws.cell(row=row_sub, column=mcol, value="एकूण")
+                subtotal_col_indices.append(mcol)
+                comp_col_widths.append((mcol, 10))
+                mcol += 1
+            ws.cell(row=row_mid, column=mcol, value="Group Total")
+            if len(grp_summary_labels) > 1:
+                ws.merge_cells(start_row=row_mid, start_column=mcol, end_row=row_mid, end_column=mcol + len(grp_summary_labels) - 1)
+            for lbl in grp_summary_labels:
+                ws.cell(row=row_sub, column=mcol, value=lbl)
+                subtotal_col_indices.append(mcol)
+                comp_col_widths.append((mcol, 10))
+                mcol += 1
+            col += span
+        else:
+            subj = blk["subject"]
+            s_comps = subj.get("components") or []
+            span = blk["span"]
+            ws.cell(row=row_top, column=col, value=subj.get("name") or "")
+            ws.merge_cells(start_row=row_top, start_column=col, end_row=row_mid, end_column=col + span - 1)
+            scol = col
+            for c in s_comps:
+                lbl = c.get("label") or c.get("code") or ""
+                mx = c.get("max_marks")
+                ws.cell(row=row_sub, column=scol, value=f"{lbl}\n/{mx:g}" if isinstance(mx, (int, float)) else lbl)
+                comp_col_widths.append((scol, 10))
+                scol += 1
+            ws.cell(row=row_sub, column=scol, value="एकूण")
+            subtotal_col_indices.append(scol)
+            comp_col_widths.append((scol, 10))
+            col += span
+
+    overall_start = col
+    for idx_o, lbl in enumerate(overall_labels):
+        ws.cell(row=row_top, column=overall_start + idx_o, value=lbl)
+        ws.merge_cells(start_row=row_top, start_column=overall_start + idx_o, end_row=row_sub, end_column=overall_start + idx_o)
+        comp_col_widths.append((overall_start + idx_o, 11))
+    col += overall_cols
+
+    for subj in grade_only_subjects:
+        ws.cell(row=row_top, column=col, value=subj.get("name") or "")
+        ws.merge_cells(
+            start_row=row_top,
+            start_column=col,
+            end_row=row_mid,
+            end_column=col + grade_only_col_span - 1,
+        )
+        ws.cell(row=row_sub, column=col, value="Mark")
+        comp_col_widths.append((col, 10))
+        if show_pass_fail:
+            ws.cell(row=row_sub, column=col + 1, value="Grade")
+            comp_col_widths.append((col + 1, 10))
+        col += grade_only_col_span
+
+    for r in (row_top, row_mid, row_sub):
+        for c in range(1, total_cols + 1):
+            cell = ws.cell(row=r, column=c)
+            cell.font = group_font if r in (row_top, row_mid) else sub_font
+            cell.fill = group_fill if r == row_top else sub_fill
+            cell.alignment = center
+            cell.border = thin_border
+    ws.row_dimensions[row_top].height = 24
+    ws.row_dimensions[row_mid].height = 22
+    ws.row_dimensions[row_sub].height = 34
+
+    subtotal_set = set(subtotal_col_indices)
+    for idx, stu in enumerate(students):
+        r = row_sub + 1 + idx
+        ws.cell(row=r, column=1, value=stu.get("roll_no") or "")
+        ws.cell(row=r, column=2, value=stu.get("name") or "")
+        subj_data_map = stu.get("subject_data") or {}
+        grp_res_map = stu.get("group_results") or {}
+
+        cpos = leading_cols + 1
+        for blk in blocks:
+            if blk["type"] == "group":
+                gid = blk["group"].get("group_id")
+                for m in blk["members"]:
+                    sd = subj_data_map.get(m.get("id")) or {}
+                    comp_marks = sd.get("components") or {}
+                    for comp in m.get("components") or []:
+                        val = comp_marks.get(comp.get("code")) if isinstance(comp_marks, dict) else None
+                        ws.cell(row=r, column=cpos, value=val if val is not None else "")
+                        cpos += 1
+                    sub_v = sd.get("subtotal")
+                    ws.cell(row=r, column=cpos, value=sub_v if sub_v is not None else "")
+                    cpos += 1
+                gr = grp_res_map.get(str(gid)) or {}
+                ws.cell(row=r, column=cpos, value=gr.get("marks_obtained") if gr.get("marks_obtained") is not None else "")
+                cpos += 1
+                if show_pass_fail:
+                    ws.cell(row=r, column=cpos, value=gr.get("grade") or "")
+                    ws.cell(row=r, column=cpos + 1, value=gr.get("status") or "")
+                    cpos += 2
+            else:
+                subj = blk["subject"]
+                sd = subj_data_map.get(subj.get("id")) or {}
+                comp_marks = sd.get("components") or {}
+                for comp in subj.get("components") or []:
+                    val = comp_marks.get(comp.get("code")) if isinstance(comp_marks, dict) else None
+                    ws.cell(row=r, column=cpos, value=val if val is not None else "")
+                    cpos += 1
+                sub_v = sd.get("subtotal")
+                ws.cell(row=r, column=cpos, value=sub_v if sub_v is not None else "")
+                cpos += 1
+
+        ws.cell(row=r, column=cpos, value=stu.get("grand_total") if stu.get("grand_total") is not None else "")
+        ws.cell(row=r, column=cpos + 1, value=stu.get("percentage") if stu.get("percentage") is not None else "")
+        ws.cell(row=r, column=cpos + 2, value=stu.get("grade") or "")
+        cpos += 3
+        if show_pass_fail:
+            ws.cell(row=r, column=cpos, value=stu.get("result_status") or "")
+            cpos += 1
+
+        for subj in grade_only_subjects:
+            sd = subj_data_map.get(subj.get("id")) or {}
+            sub_v = sd.get("subtotal")
+            ws.cell(row=r, column=cpos, value=sub_v if sub_v is not None else "")
+            cpos += 1
+            if show_pass_fail:
+                ws.cell(row=r, column=cpos, value=sd.get("grade") or "")
+                cpos += 1
+
+        for c in range(1, total_cols + 1):
+            cell = ws.cell(row=r, column=c)
+            cell.font = bold_font if c in subtotal_set else data_font
+            cell.border = thin_border
+            cell.alignment = left if c == 2 else center
+            if c in subtotal_set:
+                cell.fill = subtotal_fill
+            elif idx % 2 == 1:
+                cell.fill = alt_fill
+
+    ws.column_dimensions[get_column_letter(1)].width = 10
+    ws.column_dimensions[get_column_letter(2)].width = 26
+    for col_idx, width in comp_col_widths:
+        ws.column_dimensions[get_column_letter(col_idx)].width = width
+    ws.freeze_panes = f"C{row_sub + 1}"
+
+
 def generate_results_excel(payload: dict) -> BytesIO:
     school_name = payload.get("school_name") or "School"
     class_display = payload.get("class_display") or ""
@@ -157,6 +397,32 @@ def generate_results_excel(payload: dict) -> BytesIO:
         top=Side(style="thin", color="E2E8F0"),
         bottom=Side(style="thin", color="E2E8F0"),
     )
+
+    has_groups_or_grade_only = bool(payload.get("groups")) or any(
+        s.get("kind") == "GRADE_ONLY" for s in subjects
+    )
+    if has_groups_or_grade_only:
+        _write_grouped_excel_sheet(
+            ws,
+            payload,
+            title_font=title_font,
+            subtitle_font=subtitle_font,
+            group_font=group_font,
+            sub_font=sub_font,
+            data_font=data_font,
+            bold_font=bold_font,
+            group_fill=group_fill,
+            sub_fill=sub_fill,
+            alt_fill=alt_fill,
+            subtotal_fill=subtotal_fill,
+            center=center,
+            left=left,
+            thin_border=thin_border,
+        )
+        buffer = BytesIO()
+        wb.save(buffer)
+        buffer.seek(0)
+        return buffer
 
     leading_cols = 2
     show_pass_fail = bool(payload.get("show_pass_fail", True))

@@ -67,12 +67,28 @@ class SubjectConfig:
     decimal_places: int = 2
     absent_fails_subject: bool = True
     evaluate_pass_fail: bool = True
+    group_id: Optional[int] = None
     display_order: int = 0
 
+
+@dataclass(frozen=True)
+class SubjectGroupConfig:
+    group_id: int
+    code: str
+    name_en: str
+    name_mr: Optional[str] = None
+    counts_in_total: bool = True
+    counts_in_pass: bool = True
+    pass_percentage: Optional[Decimal] = None
+    pass_marks: Optional[Decimal] = None
+    display_order: int = 0
+    member_subject_ids: tuple[int, ...] = ()
+    grade_scale: Optional[GradingScaleConfig] = None
+    rounding_mode: RoundingMode = RoundingMode.HALF_UP
+    decimal_places: int = 2
+
     def __post_init__(self) -> None:
-        object.__setattr__(self, "components", tuple(self.components))
-        if self.max_marks is not None:
-            object.__setattr__(self, "max_marks", to_decimal(self.max_marks))
+        object.__setattr__(self, "member_subject_ids", tuple(self.member_subject_ids))
         if self.pass_percentage is not None:
             object.__setattr__(self, "pass_percentage", to_decimal(self.pass_percentage))
         if self.pass_marks is not None:
@@ -143,11 +159,13 @@ class SchemeConfig:
     missing_source_policy: str = "USE_AVAILABLE"  # "USE_AVAILABLE" | "TREAT_AS_ZERO" | "BLOCK"
     exams: tuple[ExamConfig, ...] = ()
     subjects: tuple[SubjectConfig, ...] = ()
+    subject_groups: tuple[SubjectGroupConfig, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "pass_percent", to_decimal(self.pass_percent))
         object.__setattr__(self, "exams", tuple(self.exams))
         object.__setattr__(self, "subjects", tuple(self.subjects))
+        object.__setattr__(self, "subject_groups", tuple(self.subject_groups))
 
 
 @dataclass(frozen=True)
@@ -351,22 +369,25 @@ def compute_subject(
             counts_in_total=config.counts_in_total,
         )
 
-    grade, remark, band_is_fail = _lookup_scale(config.grade_scale, exact_pct, marks_obtained)
-
     if not config.evaluate_pass_fail:
+        # Subject grades (and subject-level scales) are skipped when show_pass_fail = false
+        # (used for Unit Test exams, which only report totals, percent, overall grade, and rank).
+        grade, remark, band_is_fail = None, None, False
         subj_status: Optional[str] = None
-    elif not config.counts_in_pass:
-        subj_status = "PASS"
     else:
-        failed_threshold = False
-        if config.pass_marks is not None:
-            if marks_obtained < config.pass_marks:
-                failed_threshold = True
-        elif config.pass_percentage is not None and exact_pct is not None:
-            if exact_pct < config.pass_percentage:
-                failed_threshold = True
+        grade, remark, band_is_fail = _lookup_scale(config.grade_scale, exact_pct, marks_obtained)
+        if config.kind == "GRADE_ONLY" or not config.counts_in_pass:
+            subj_status = "PASS"
+        else:
+            failed_threshold = False
+            if config.pass_marks is not None:
+                if marks_obtained < config.pass_marks:
+                    failed_threshold = True
+            elif config.pass_percentage is not None and exact_pct is not None:
+                if exact_pct < config.pass_percentage:
+                    failed_threshold = True
 
-        subj_status = "FAIL" if (failed_part or failed_threshold or band_is_fail) else "PASS"
+            subj_status = "FAIL" if (failed_part or failed_threshold or band_is_fail) else "PASS"
 
     return SubjectResult(
         subject_id=config.subject_id,
@@ -540,7 +561,7 @@ def compute_derived_subject(
     grade, remark, band_is_fail = _lookup_scale(subject_config.grade_scale, exact_pct, rounded_marks)
     if not subject_config.evaluate_pass_fail or not exam_config.show_pass_fail:
         status: Optional[str] = None
-    elif not subject_config.counts_in_pass:
+    elif subject_config.kind == "GRADE_ONLY" or not subject_config.counts_in_pass:
         status = "PASS"
     else:
         failed_threshold = False
@@ -634,7 +655,11 @@ def compute_exam_overall(
     if not cfg.show_pass_fail:
         result_status: Optional[str] = None
     else:
-        any_failed = any(s.status == "FAIL" for s in subjects if s.status != "EXEMPT")
+        any_failed = any(
+            s.status == "FAIL"
+            for s in subjects
+            if s.status != "EXEMPT" and s.kind != "GRADE_ONLY"
+        )
         result_status = "FAIL" if (any_failed or band_is_fail) else "PASS"
 
     return ExamOverallResult(
@@ -774,6 +799,118 @@ def resolve_student_subjects(
 
     resolved.sort(key=lambda s: (s.display_order, s.subject_id))
     return resolved, None
+
+
+def compute_subject_group(
+    member_results: Sequence[SubjectResult],
+    group_config: SubjectGroupConfig,
+    *,
+    evaluate_pass_fail: bool = True,
+    overall_scale: Optional[GradingScaleConfig] = None,
+) -> SubjectResult:
+    """Compute marks, percentage, grade, and pass/fail for a subject group.
+
+    - Sums members' marks_obtained and total_marks (skipping EXEMPT members).
+    - Incomplete if no active members or any non-exempt member is INCOMPLETE.
+    - Pass/fail depends only on group total vs pass_marks / pass_percentage
+      (when counts_in_pass is True); a member's ABSENT part counts 0 toward total
+      without automatically failing the group.
+    """
+    non_exempt = [sr for sr in member_results if sr.status != "EXEMPT"]
+    if not non_exempt:
+        return SubjectResult(
+            subject_id=-group_config.group_id,
+            marks_obtained=None,
+            total_marks=Decimal("0"),
+            percentage=None,
+            exact_percentage=None,
+            grade=None,
+            remark=None,
+            status="EXEMPT" if member_results else "INCOMPLETE",
+            kind="SCORED",
+            counts_in_total=group_config.counts_in_total,
+        )
+
+    total_max = sum((sr.total_marks for sr in non_exempt), Decimal("0"))
+    rounded_max = round_decimal(total_max, group_config.decimal_places, group_config.rounding_mode)
+
+    entered = [sr for sr in non_exempt if sr.marks_obtained is not None]
+    if not entered:
+        return SubjectResult(
+            subject_id=-group_config.group_id,
+            marks_obtained=None,
+            total_marks=rounded_max,
+            percentage=None,
+            exact_percentage=None,
+            grade=None,
+            remark=None,
+            status="INCOMPLETE",
+            kind="SCORED",
+            counts_in_total=group_config.counts_in_total,
+        )
+
+    total_obtained = sum(
+        (sr.marks_obtained for sr in entered if sr.marks_obtained is not None),
+        Decimal("0"),
+    )
+    rounded_obtained = round_decimal(
+        total_obtained, group_config.decimal_places, group_config.rounding_mode
+    )
+
+    if total_max > 0:
+        exact_pct = (total_obtained * Decimal("100")) / total_max
+        display_pct = round_decimal(exact_pct, group_config.decimal_places, group_config.rounding_mode)
+    else:
+        exact_pct = None
+        display_pct = None
+
+    any_incomplete = any(sr.status == "INCOMPLETE" or sr.marks_obtained is None for sr in non_exempt)
+    if any_incomplete:
+        return SubjectResult(
+            subject_id=-group_config.group_id,
+            marks_obtained=rounded_obtained,
+            total_marks=rounded_max,
+            percentage=display_pct,
+            exact_percentage=exact_pct,
+            grade=None,
+            remark=None,
+            status="INCOMPLETE",
+            kind="SCORED",
+            counts_in_total=group_config.counts_in_total,
+        )
+
+    if not evaluate_pass_fail:
+        # Group-level subject grades are skipped when show_pass_fail = false (Unit Tests).
+        grade, remark, band_is_fail = None, None, False
+        status: Optional[str] = None
+    else:
+        grade, remark, band_is_fail = _lookup_scale(
+            group_config.grade_scale or overall_scale, exact_pct, total_obtained
+        )
+        if not group_config.counts_in_pass:
+            status = "PASS"
+        else:
+            failed_threshold = False
+            if group_config.pass_marks is not None:
+                if total_obtained < group_config.pass_marks:
+                    failed_threshold = True
+            elif group_config.pass_percentage is not None and exact_pct is not None:
+                if exact_pct < group_config.pass_percentage:
+                    failed_threshold = True
+            status = "FAIL" if (failed_threshold or band_is_fail) else "PASS"
+
+    return SubjectResult(
+        subject_id=-group_config.group_id,
+        marks_obtained=rounded_obtained,
+        total_marks=rounded_max,
+        percentage=display_pct,
+        exact_percentage=exact_pct,
+        grade=grade,
+        remark=remark,
+        status=status,
+        kind="SCORED",
+        counts_in_total=group_config.counts_in_total,
+    )
 
 
 def final_result(

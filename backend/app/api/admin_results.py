@@ -133,7 +133,7 @@ async def get_results_by_class_and_exam(
     """Returns results grouped by student for a given class and exam type asynchronously."""
     comp = await compute_class_exam_results(db, class_id, exam_type_id)
     if comp.school_class is None:
-        return {"students": [], "subjects": [], "show_pass_fail": True}
+        return {"students": [], "subjects": [], "groups": [], "show_pass_fail": True}
 
     subject_list = []
     for s in comp.subjects:
@@ -141,6 +141,8 @@ async def get_results_by_class_and_exam(
         subject_list.append({
             "id": s.id,
             "name": s.subject_name,
+            "kind": cfg.kind,
+            "group_id": cfg.group_id,
             "components": [
                 {
                     "component_code": c.component_code,
@@ -151,6 +153,20 @@ async def get_results_by_class_and_exam(
                 for c in cfg.components
             ],
         })
+
+    groups_list = [
+        {
+            "group_id": g.group_id,
+            "code": g.code,
+            "name_en": g.name_en,
+            "name_mr": g.name_mr,
+            "counts_in_total": g.counts_in_total,
+            "counts_in_pass": g.counts_in_pass,
+            "pass_marks": float(g.pass_marks) if g.pass_marks is not None else None,
+            "member_subject_ids": list(g.member_subject_ids),
+        }
+        for g in comp.groups
+    ]
 
     students_list = []
     for student in comp.students:
@@ -181,6 +197,21 @@ async def get_results_by_class_and_exam(
             })
 
         ov = comp.overall_results[student.id]
+        group_results_map = {}
+        for g in comp.groups:
+            grp_sr = comp.group_results.get((student.id, g.group_id))
+            if grp_sr is not None:
+                group_results_map[str(g.group_id)] = {
+                    "group_id": g.group_id,
+                    "code": g.code,
+                    "name_en": g.name_en,
+                    "name_mr": g.name_mr,
+                    "marks_obtained": float(grp_sr.marks_obtained) if grp_sr.marks_obtained is not None else None,
+                    "total_marks": float(grp_sr.total_marks),
+                    "percentage": float(grp_sr.percentage) if grp_sr.percentage is not None else None,
+                    "grade": grp_sr.grade,
+                    "status": grp_sr.status,
+                }
         students_list.append({
             "student_id": student.id,
             "roll_no": student.roll_no or "",
@@ -192,9 +223,15 @@ async def get_results_by_class_and_exam(
             "result_status": ov.result_status,
             "rank": comp.ranks.get(student.id),
             "subjects": student_subjects,
+            "group_results": group_results_map,
         })
 
-    return {"students": students_list, "subjects": subject_list, "show_pass_fail": comp.show_pass_fail}
+    return {
+        "students": students_list,
+        "subjects": subject_list,
+        "groups": groups_list,
+        "show_pass_fail": comp.show_pass_fail,
+    }
 
 
 @router.patch("/cell", response_model=ResultCellSubjectResponse)
@@ -292,6 +329,8 @@ async def export_results(
         payload_subjects.append({
             "id": s.id,
             "name": s.subject_name,
+            "kind": cfg.kind,
+            "group_id": cfg.group_id,
             "components": [
                 {
                     "code": c.component_code,
@@ -302,6 +341,17 @@ async def export_results(
                 for c in cfg.components
             ],
         })
+
+    payload_groups = [
+        {
+            "group_id": g.group_id,
+            "code": g.code,
+            "name_en": g.name_en,
+            "name_mr": g.name_mr,
+            "member_subject_ids": list(g.member_subject_ids),
+        }
+        for g in comp.groups
+    ]
 
     payload_students = []
     for student in comp.students:
@@ -314,14 +364,27 @@ async def export_results(
                 "components": {k: float(v) for k, v in comps.items()},
                 "subtotal": float(sr.marks_obtained) if sr.marks_obtained is not None else None,
                 "total_max": float(sr.total_marks),
+                "grade": sr.grade,
+                "status": sr.status,
             }
 
         ov = comp.overall_results[student.id]
         has_any = ov.total_obtained is not None
+        group_results_map = {}
+        for g in comp.groups:
+            grp_sr = comp.group_results.get((student.id, g.group_id))
+            if grp_sr is not None:
+                group_results_map[str(g.group_id)] = {
+                    "marks_obtained": float(grp_sr.marks_obtained) if grp_sr.marks_obtained is not None else None,
+                    "total_marks": float(grp_sr.total_marks),
+                    "grade": grp_sr.grade,
+                    "status": grp_sr.status,
+                }
         payload_students.append({
             "roll_no": student.roll_no or "",
             "name": student.name,
             "subject_data": subject_data,
+            "group_results": group_results_map,
             "grand_total": float(ov.total_obtained) if has_any and ov.total_obtained is not None else None,
             "grand_max": float(ov.total_max) if has_any else None,
             "percentage": float(ov.percentage) if has_any and ov.percentage is not None else None,
@@ -336,6 +399,7 @@ async def export_results(
         "exam_name": exam_type.name,
         "show_pass_fail": comp.show_pass_fail,
         "subjects": payload_subjects,
+        "groups": payload_groups,
         "students": payload_students,
     }
 

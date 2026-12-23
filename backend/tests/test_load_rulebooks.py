@@ -56,7 +56,7 @@ async def test_load_rulebooks_dry_run_writes_nothing(db: AsyncSession):
     report = await load_rulebooks(db, dry_run=True)
 
     assert not report.has_missing
-    assert len(report.scales_created) == 5
+    assert len(report.scales_created) == 6
     assert report.schemes_created == ["1", "2", "3", "4", "6", "7", "8"]
 
     scale_count = (await db.execute(select(func.count(GradingScale.id)))).scalar_one()
@@ -72,7 +72,7 @@ async def test_load_rulebooks_creates_expected_rows_and_is_idempotent(db: AsyncS
     # First run
     report1 = await load_rulebooks(db, dry_run=False)
     assert not report1.has_missing
-    assert set(report1.scales_created) == {"STD_1_8", "PAT", "STD_9", "STD_9_WS", "STD_9_RSP_PE"}
+    assert set(report1.scales_created) == {"STD_1_8", "PAT", "STD_9", "STD_9_10_UNIT", "STD_9_WS", "STD_9_RSP_PE"}
     assert report1.schemes_created == ["1", "2", "3", "4", "6", "7", "8"]
     assert report1.schemes_skipped == []
 
@@ -118,11 +118,11 @@ async def test_load_rulebooks_creates_expected_rows_and_is_idempotent(db: AsyncS
     # Second run: completely idempotent
     report2 = await load_rulebooks(db, dry_run=False)
     assert report2.scales_created == []
-    assert len(report2.scales_reused) == 5
+    assert len(report2.scales_reused) == 6
     assert report2.schemes_created == []
     assert report2.schemes_skipped == ["1", "2", "3", "4", "6", "7", "8"]
     assert (await db.execute(select(func.count(ResultScheme.id)))).scalar_one() == 7
-    assert (await db.execute(select(func.count(GradingScale.id)))).scalar_one() == 5
+    assert (await db.execute(select(func.count(GradingScale.id)))).scalar_one() == 6
 
 
 @pytest.mark.asyncio
@@ -135,13 +135,15 @@ async def test_load_rulebooks_single_standard_missing_abort_and_std9_disabled(db
     assert (await db.execute(select(func.count(GradingScale.id)))).scalar_one() == 0
     assert (await db.execute(select(func.count(ResultScheme.id)))).scalar_one() == 0
 
-    # Verify std_9.yaml is disabled and uses Water Safety (not Work experience)
+    # Verify std_9.yaml is disabled and uses W.S. / groups (not Work experience)
     std9_path = Path(__file__).resolve().parent.parent / "seed" / "rulebooks" / "std_9.yaml"
     std9 = yaml.safe_load(std9_path.read_text(encoding="utf-8"))
     assert std9.get("enabled") is False
     subj_names = [s["name"] for s in std9["subjects"]]
-    assert "Water Safety" in subj_names
+    assert "W.S." in subj_names
+    assert "Maths-1" in subj_names and "Maths-2" in subj_names
     assert "Work experience" not in subj_names
+    assert len(std9.get("groups") or []) == 3
 
     # Seed DB and load only standard 1
     await _seed_subjects_and_exams(db)

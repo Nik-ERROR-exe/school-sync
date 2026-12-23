@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -51,13 +51,19 @@ async def get_grading_scale(scale_id: int, db: AsyncSession = Depends(get_db)):
 
 @router.post("/", response_model=GradingScaleResponse, status_code=status.HTTP_201_CREATED)
 async def create_grading_scale(data: GradingScaleCreate, db: AsyncSession = Depends(get_db)):
+    clean_name = data.name.strip()
     existing = (
-        await db.scalars(select(GradingScale).where(GradingScale.name == data.name))
+        await db.scalars(
+            select(GradingScale).where(func.lower(GradingScale.name) == clean_name.lower())
+        )
     ).first()
     if existing:
-        raise HTTPException(status_code=409, detail="Grading scale name already exists")
+        raise HTTPException(
+            status_code=409,
+            detail=f"A grading scale named '{existing.name}' already exists.",
+        )
 
-    scale = GradingScale(name=data.name, basis=data.basis)
+    scale = GradingScale(name=clean_name, basis=data.basis)
     db.add(scale)
     await db.flush()
 
@@ -83,13 +89,20 @@ async def update_grading_scale(
     scale_id: int, data: GradingScaleUpdate, db: AsyncSession = Depends(get_db)
 ):
     scale = await _load_scale(db, scale_id)
-    if data.name is not None and data.name != scale.name:
-        dup = (
-            await db.scalars(select(GradingScale).where(GradingScale.name == data.name))
-        ).first()
-        if dup:
-            raise HTTPException(status_code=409, detail="Grading scale name already exists")
-        scale.name = data.name
+    if data.name is not None:
+        clean_name = data.name.strip()
+        if clean_name.lower() != scale.name.lower():
+            dup = (
+                await db.scalars(
+                    select(GradingScale).where(func.lower(GradingScale.name) == clean_name.lower())
+                )
+            ).first()
+            if dup:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"A grading scale named '{dup.name}' already exists.",
+                )
+        scale.name = clean_name
     if data.basis is not None:
         scale.basis = data.basis
     if data.bands is not None:

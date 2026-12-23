@@ -95,12 +95,52 @@ class SchemeSubjectInput(BaseModel):
     pass_marks: Optional[Decimal] = None
     counts_in_pass: bool = True
     grade_scale_id: Optional[int] = None
+    group_id: Optional[int] = None
     display_order: int = 0
 
 
 class SchemeSubjectResponse(SchemeSubjectInput):
     id: int
     scheme_id: int
+
+    model_config = {"from_attributes": True}
+
+
+class SchemeSubjectGroupCreate(BaseModel):
+    code: str = Field(..., min_length=1, max_length=30)
+    name_en: str = Field(..., min_length=1, max_length=100)
+    name_mr: Optional[str] = Field(default=None, max_length=100)
+    counts_in_total: bool = True
+    counts_in_pass: bool = True
+    pass_percent: Optional[Decimal] = None
+    pass_marks: Optional[Decimal] = None
+    display_order: int = 0
+    member_subject_ids: Optional[List[int]] = None
+
+
+class SchemeSubjectGroupUpdate(BaseModel):
+    code: Optional[str] = Field(default=None, min_length=1, max_length=30)
+    name_en: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    name_mr: Optional[str] = Field(default=None, max_length=100)
+    counts_in_total: Optional[bool] = None
+    counts_in_pass: Optional[bool] = None
+    pass_percent: Optional[Decimal] = None
+    pass_marks: Optional[Decimal] = None
+    display_order: Optional[int] = None
+    member_subject_ids: Optional[List[int]] = None
+
+
+class SchemeSubjectGroupResponse(BaseModel):
+    id: int
+    scheme_id: int
+    code: str
+    name_en: str
+    name_mr: Optional[str] = None
+    counts_in_total: bool = True
+    counts_in_pass: bool = True
+    pass_percent: Optional[Decimal] = None
+    pass_marks: Optional[Decimal] = None
+    display_order: int = 0
 
     model_config = {"from_attributes": True}
 
@@ -120,6 +160,11 @@ class ResultSchemeCreate(BaseModel):
         default="USE_AVAILABLE", pattern="^(USE_AVAILABLE|TREAT_AS_ZERO|BLOCK)$"
     )
     change_note: Optional[str] = None
+
+
+class QuickSetupRequest(BaseModel):
+    class_name: str = Field(..., min_length=1, max_length=50)
+    academic_year: Optional[str] = Field(default=None, max_length=9)
 
 
 class ResultSchemeUpdate(BaseModel):
@@ -164,6 +209,7 @@ class ResultSchemeDetailResponse(ResultSchemeSummaryResponse):
     overall_scale: Optional[GradingScaleResponse] = None
     exams: List[SchemeExamResponse] = Field(default_factory=list)
     subjects: List[SchemeSubjectResponse] = Field(default_factory=list)
+    groups: List[SchemeSubjectGroupResponse] = Field(default_factory=list)
 
 
 class SchemeCopyRequest(BaseModel):

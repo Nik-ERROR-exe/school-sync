@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useId, useCallback } from 'react';
 import { toast } from 'react-hot-toast';
 import api from '../api';
-import { resultApi } from '../api/results';
+import { resultApi, ResultCellGroupDTO } from '../api/results';
 import { getApiErrorMessage } from '../utils/apiError';
 import { ResultComponentCell } from '../components/ResultComponentCell';
 import {
@@ -46,12 +46,27 @@ interface ComponentConfig {
 interface SubjectConfig {
   id: number;
   name: string;
+  kind?: 'SCORED' | 'GRADE_ONLY';
+  group_id?: number | null;
   components: ComponentConfig[];
+}
+
+interface GroupConfig {
+  group_id: number;
+  code: string;
+  name_en: string;
+  name_mr?: string | null;
+  counts_in_total: boolean;
+  counts_in_pass: boolean;
+  pass_marks?: number | null;
+  member_subject_ids: number[];
 }
 
 interface StudentSubjectData {
   subject_id: number;
   subject_name: string;
+  kind?: 'SCORED' | 'GRADE_ONLY';
+  group_id?: number | null;
   components: { component_code: string; marks_obtained: number | null; mark_status?: string }[];
   marks_obtained: number | null;
   total_marks: number | null;
@@ -72,6 +87,7 @@ interface StudentResult {
   result_status: 'PASS' | 'FAIL' | 'INCOMPLETE' | null;
   rank: number | null;
   subjects: StudentSubjectData[];
+  group_results?: Record<string, ResultCellGroupDTO>;
 }
 
 /* ─────────────────────────────────────────────────────────────────────────
@@ -342,16 +358,20 @@ const DownloadExcelButton: React.FC<DownloadButtonProps> = ({
    ───────────────────────────────────────────────────────────────────────── */
 const getGradeBadgeStyle = (grade: string): string => {
   switch (grade) {
+    case 'A':
     case 'A1':
     case 'A2':
       return 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60';
+    case 'B':
     case 'B1':
     case 'B2':
       return 'bg-blue-50 text-blue-700 border-blue-200/80 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800/60';
+    case 'C':
     case 'C1':
     case 'C2':
       return 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60';
     case 'D':
+    case 'E':
       return 'bg-red-100 text-red-800 border-red-200 dark:bg-red-950/70 dark:text-red-300 dark:border-red-900/60';
     default:
       return 'bg-slate-100 text-[#475569] border-slate-200 dark:bg-[#161D29] dark:text-[#94A3B8] dark:border-[#253044]';
@@ -375,6 +395,7 @@ const Results: React.FC = () => {
   const [classes, setClasses] = useState<Class[]>([]);
   const [examTypes, setExamTypes] = useState<ExamType[]>([]);
   const [subjects, setSubjects] = useState<SubjectConfig[]>([]);
+  const [groups, setGroups] = useState<GroupConfig[]>([]);
   const [students, setStudents] = useState<StudentResult[]>([]);
   const [showPassFail, setShowPassFail] = useState<boolean>(true);
   const [marks, setMarks] = useState<Record<string, string>>({});
@@ -418,9 +439,11 @@ const Results: React.FC = () => {
     const data = response.data || {};
     const studentList: StudentResult[] = data.students || [];
     const subjectList: SubjectConfig[] = data.subjects || [];
+    const groupList: GroupConfig[] = data.groups || [];
 
     setStudents(studentList);
     setSubjects(subjectList);
+    setGroups(groupList);
     setShowPassFail(data.show_pass_fail !== false);
 
     const newMarks: Record<string, string> = {};
@@ -446,6 +469,7 @@ const Results: React.FC = () => {
     if (!selectedClass || !selectedExam) {
       setStudents([]);
       setSubjects([]);
+      setGroups([]);
       setShowPassFail(true);
       setMarks({});
       return;
@@ -470,6 +494,55 @@ const Results: React.FC = () => {
     () => subjects.filter((s) => s.components.length === 0),
     [subjects]
   );
+
+  const scoredSubjects = useMemo(
+    () => subjects.filter((s) => s.kind !== 'GRADE_ONLY'),
+    [subjects]
+  );
+
+  const gradeOnlySubjects = useMemo(
+    () => subjects.filter((s) => s.kind === 'GRADE_ONLY'),
+    [subjects]
+  );
+
+  type ScoredBlock =
+    | { type: 'group'; group: GroupConfig; members: SubjectConfig[]; colSpan: number }
+    | { type: 'single'; subject: SubjectConfig; colSpan: number };
+
+  const scoredBlocks = useMemo<ScoredBlock[]>(() => {
+    const groupById = new Map(groups.map((g) => [g.group_id, g]));
+    const seenGroups = new Set<number>();
+    const grpSummarySpan = showPassFail ? 3 : 1;
+    const out: ScoredBlock[] = [];
+    for (const subj of scoredSubjects) {
+      const gid = subj.group_id;
+      if (gid && groupById.has(gid)) {
+        if (seenGroups.has(gid)) continue;
+        seenGroups.add(gid);
+        const members = scoredSubjects.filter((s) => s.group_id === gid);
+        const membersSpan = members.reduce(
+          (sum, m) => sum + (m.components.length > 0 ? m.components.length + 1 : 1),
+          0
+        );
+        out.push({
+          type: 'group',
+          group: groupById.get(gid)!,
+          members,
+          colSpan: membersSpan + grpSummarySpan,
+        });
+      } else {
+        out.push({
+          type: 'single',
+          subject: subj,
+          colSpan: subj.components.length > 0 ? subj.components.length + 1 : 1,
+        });
+      }
+    }
+    return out;
+  }, [scoredSubjects, groups, showPassFail]);
+
+  const hasGroups = groups.length > 0 && scoredBlocks.some((b) => b.type === 'group');
+  const headerRowsCount = hasGroups ? 3 : 2;
 
   const fetchOverallAdmin = useCallback(async (classId: number, examTypeId: number) => {
     const response = await api.get(`/admin/results/class/${classId}/exam/${examTypeId}`);
@@ -701,67 +774,163 @@ const Results: React.FC = () => {
               <thead>
                 <tr className="border-b border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29]">
                   <th
-                    rowSpan={2}
+                    rowSpan={headerRowsCount}
                     className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] sticky left-0 z-20 bg-[#F8FAFC] dark:bg-[#161D29] border-r border-[#E2E8F0] dark:border-[#253044] w-20 min-w-20"
                   >
                     Roll No
                   </th>
                   <th
-                    rowSpan={2}
+                    rowSpan={headerRowsCount}
                     className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] sticky left-20 z-20 bg-[#F8FAFC] dark:bg-[#161D29] border-r border-[#E2E8F0] dark:border-[#253044] min-w-44 shadow-xs"
                   >
                     Student
                   </th>
 
-                  {subjects.map((subj) => {
-                    const colSpan =
-                      subj.components.length > 0 ? subj.components.length + 1 : 1;
-                    return (
+                  {scoredBlocks.map((blk) =>
+                    blk.type === 'group' ? (
                       <th
-                        key={subj.id}
-                        colSpan={colSpan}
+                        key={`grp-${blk.group.group_id}`}
+                        colSpan={blk.colSpan}
+                        className="px-3 py-2.5 text-xs font-bold uppercase tracking-wider text-[#1769FF] dark:text-[#3B82F6] text-center border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20"
+                      >
+                        {blk.group.name_en}
+                      </th>
+                    ) : (
+                      <th
+                        key={blk.subject.id}
+                        colSpan={blk.colSpan}
+                        rowSpan={hasGroups ? 2 : 1}
                         className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center border-r border-[#E2E8F0] dark:border-[#253044]"
                       >
-                        {subj.name}
+                        {blk.subject.name}
                       </th>
-                    );
-                  })}
+                    )
+                  )}
 
                   <th
-                    rowSpan={2}
+                    rowSpan={headerRowsCount}
                     className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-24 border-r border-[#E2E8F0] dark:border-[#253044]"
                   >
                     Total
                   </th>
                   <th
-                    rowSpan={2}
+                    rowSpan={headerRowsCount}
                     className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-20 border-r border-[#E2E8F0] dark:border-[#253044]"
                   >
                     %
                   </th>
                   <th
-                    rowSpan={2}
+                    rowSpan={headerRowsCount}
                     className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-20 border-r border-[#E2E8F0] dark:border-[#253044]"
                   >
                     Grade
                   </th>
                   {showPassFail && (
                     <th
-                      rowSpan={2}
+                      rowSpan={headerRowsCount}
                       className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-24 border-r border-[#E2E8F0] dark:border-[#253044]"
                     >
                       Result
                     </th>
                   )}
                   <th
-                    rowSpan={2}
-                    className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-16"
+                    rowSpan={headerRowsCount}
+                    className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-16 border-r border-[#E2E8F0] dark:border-[#253044]"
                   >
                     Rank
                   </th>
+
+                  {gradeOnlySubjects.map((subj) => (
+                    <th
+                      key={`go-top-${subj.id}`}
+                      colSpan={(subj.components.length > 0 ? subj.components.length : 1) + (showPassFail ? 1 : 0)}
+                      rowSpan={hasGroups ? 2 : 1}
+                      className="px-3 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center border-r border-[#E2E8F0] dark:border-[#253044]"
+                    >
+                      {subj.name}
+                    </th>
+                  ))}
                 </tr>
+
+                {hasGroups && (
+                  <tr className="border-b border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29]">
+                    {scoredBlocks.map((blk) => {
+                      if (blk.type !== 'group') return null;
+                      return (
+                        <React.Fragment key={`grp-mid-${blk.group.group_id}`}>
+                          {blk.members.map((m) => (
+                            <th
+                              key={`grp-m-${m.id}`}
+                              colSpan={m.components.length > 0 ? m.components.length + 1 : 1}
+                              className="px-2 py-2 text-[11px] font-bold text-[#475569] dark:text-[#94A3B8] text-center border-r border-[#E2E8F0] dark:border-[#253044]"
+                            >
+                              {m.name}
+                            </th>
+                          ))}
+                          <th
+                            colSpan={showPassFail ? 3 : 1}
+                            className="px-2 py-2 text-[11px] font-bold text-[#1769FF] dark:text-[#3B82F6] text-center border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20"
+                          >
+                            Group Total
+                          </th>
+                        </React.Fragment>
+                      );
+                    })}
+                  </tr>
+                )}
+
                 <tr className="border-b border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29]">
-                  {subjects.map((subj) => {
+                  {scoredBlocks.map((blk) => {
+                    if (blk.type === 'group') {
+                      return (
+                        <React.Fragment key={`grp-sub-${blk.group.group_id}`}>
+                          {blk.members.map((subj) =>
+                            subj.components.length === 0 ? (
+                              <th
+                                key={`${subj.id}-na`}
+                                className="px-2 py-2 text-[10px] font-medium italic text-slate-400 dark:text-slate-500 text-center border-r border-[#E2E8F0] dark:border-[#253044]"
+                              >
+                                Not configured
+                              </th>
+                            ) : (
+                              <React.Fragment key={subj.id}>
+                                {subj.components.map((c) => (
+                                  <th
+                                    key={`${subj.id}-${c.component_code}`}
+                                    className="px-2 py-2 text-[10px] font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] text-center min-w-16 border-r border-[#E2E8F0] dark:border-[#253044]"
+                                  >
+                                    <div className="truncate">{c.display_label}</div>
+                                    <div className="text-[9px] font-mono font-normal text-slate-400 dark:text-slate-500">
+                                      /{c.max_marks}
+                                    </div>
+                                  </th>
+                                ))}
+                                <th
+                                  key={`${subj.id}-sub`}
+                                  className="px-2 py-2 text-[10px] font-bold uppercase tracking-wider text-[#1769FF] dark:text-[#3B82F6] text-center min-w-16 border-r border-[#E2E8F0] dark:border-[#253044]"
+                                >
+                                  एकूण
+                                </th>
+                              </React.Fragment>
+                            )
+                          )}
+                          <th className="px-2 py-2 text-[10px] font-bold uppercase text-[#1769FF] text-center min-w-16 border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20">
+                            Total
+                          </th>
+                          {showPassFail && (
+                            <>
+                              <th className="px-2 py-2 text-[10px] font-bold uppercase text-[#1769FF] text-center min-w-14 border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20">
+                                Grade
+                              </th>
+                              <th className="px-2 py-2 text-[10px] font-bold uppercase text-[#1769FF] text-center min-w-16 border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20">
+                                Result
+                              </th>
+                            </>
+                          )}
+                        </React.Fragment>
+                      );
+                    }
+                    const subj = blk.subject;
                     if (subj.components.length === 0) {
                       return (
                         <th
@@ -794,12 +963,93 @@ const Results: React.FC = () => {
                       </React.Fragment>
                     );
                   })}
+
+                  {gradeOnlySubjects.map((subj) => (
+                    <React.Fragment key={`go-sub-${subj.id}`}>
+                      {subj.components.length === 0 ? (
+                        <th className="px-2 py-2 text-[10px] font-medium italic text-slate-400 text-center border-r border-[#E2E8F0] dark:border-[#253044]">
+                          —
+                        </th>
+                      ) : (
+                        subj.components.map((c) => (
+                          <th
+                            key={`${subj.id}-${c.component_code}`}
+                            className="px-2 py-2 text-[10px] font-bold uppercase text-[#475569] dark:text-[#94A3B8] text-center min-w-16 border-r border-[#E2E8F0] dark:border-[#253044]"
+                          >
+                            <div className="truncate">{c.display_label}</div>
+                            <div className="text-[9px] font-mono font-normal text-slate-400">
+                              /{c.max_marks}
+                            </div>
+                          </th>
+                        ))
+                      )}
+                      {showPassFail && (
+                        <th className="px-2 py-2 text-[10px] font-bold uppercase text-[#1769FF] text-center min-w-14 border-r border-[#E2E8F0] dark:border-[#253044]">
+                          Grade
+                        </th>
+                      )}
+                    </React.Fragment>
+                  ))}
                 </tr>
               </thead>
 
               <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#253044]">
                 {students.map((student, index) => {
                   const hasAny = student.total_obtained !== null && student.total_obtained !== undefined;
+                  const renderSubjectPartCells = (subj: SubjectConfig, includeSubtotal = true) => {
+                    if (subj.components.length === 0) {
+                      return (
+                        <td
+                          key={`${subj.id}-na`}
+                          className="px-2 py-2 text-center text-slate-300 dark:text-slate-600 border-r border-[#E2E8F0] dark:border-[#253044]"
+                        >
+                          —
+                        </td>
+                      );
+                    }
+                    const subjData = student.subjects.find((s) => s.subject_id === subj.id);
+                    const subtotal = subjData?.marks_obtained ?? null;
+                    return (
+                      <React.Fragment key={subj.id}>
+                        {subj.components.map((c) => {
+                          const key = makeCellKey(student.student_id, subj.id, c.component_code);
+                          return (
+                            <td
+                              key={`${subj.id}-${c.component_code}`}
+                              className="px-1.5 py-1.5 text-center border-r border-[#E2E8F0] dark:border-[#253044]"
+                            >
+                              <ResultComponentCell
+                                value={marks[key] ?? ''}
+                                maxMarks={c.max_marks}
+                                status={cellStatuses[key]}
+                                errorMessage={cellErrors[key]}
+                                onCellFocus={() => onCellFocus(key)}
+                                onCellBlur={() => onCellBlur(key)}
+                                onCommit={(val) =>
+                                  commitCell(student.student_id, subj.id, c.component_code, val)
+                                }
+                                onValidationError={(typed, msg) =>
+                                  setCellValidationError(key, typed, msg)
+                                }
+                                onRetry={() =>
+                                  retryCell(student.student_id, subj.id, c.component_code)
+                                }
+                              />
+                            </td>
+                          );
+                        })}
+                        {includeSubtotal && (
+                          <td
+                            key={`${subj.id}-sub`}
+                            className="px-2 py-2 text-center text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/30 dark:bg-blue-950/10"
+                          >
+                            {subtotal !== null ? subtotal : '—'}
+                          </td>
+                        )}
+                      </React.Fragment>
+                    );
+                  };
+
                   return (
                     <tr
                       key={student.student_id}
@@ -813,63 +1063,51 @@ const Results: React.FC = () => {
                         {student.name}
                       </td>
 
-                      {subjects.map((subj) => {
-                        if (subj.components.length === 0) {
+                      {scoredBlocks.map((blk) => {
+                        if (blk.type === 'group') {
+                          const grpRes = student.group_results?.[String(blk.group.group_id)];
                           return (
-                            <td
-                              key={`${subj.id}-na`}
-                              className="px-2 py-2 text-center text-slate-300 dark:text-slate-600 border-r border-[#E2E8F0] dark:border-[#253044]"
-                            >
-                              —
-                            </td>
+                            <React.Fragment key={`grp-row-${blk.group.group_id}`}>
+                              {blk.members.map((m) => renderSubjectPartCells(m, true))}
+                              <td className="px-2 py-2 text-center text-xs font-extrabold text-[#1769FF] border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20">
+                                {grpRes && grpRes.marks_obtained !== null && grpRes.marks_obtained !== undefined
+                                  ? grpRes.marks_obtained
+                                  : '—'}
+                              </td>
+                              {showPassFail && (
+                                <>
+                                  <td className="px-2 py-2 text-center border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20">
+                                    {grpRes?.grade ? (
+                                      <span
+                                        className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[11px] font-bold border ${getGradeBadgeStyle(
+                                          grpRes.grade
+                                        )}`}
+                                      >
+                                        {grpRes.grade}
+                                      </span>
+                                    ) : (
+                                      <span className="text-xs text-[#475569]">—</span>
+                                    )}
+                                  </td>
+                                  <td className="px-2 py-2 text-center border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20">
+                                    {grpRes?.status ? (
+                                      <span
+                                        className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${getResultStatusBadgeStyle(
+                                          grpRes.status
+                                        )}`}
+                                      >
+                                        {grpRes.status}
+                                      </span>
+                                    ) : (
+                                      <span className="text-xs text-[#475569]">—</span>
+                                    )}
+                                  </td>
+                                </>
+                              )}
+                            </React.Fragment>
                           );
                         }
-                        const subjData = student.subjects.find(
-                          (s) => s.subject_id === subj.id
-                        );
-                        const subtotal = subjData?.marks_obtained ?? null;
-                        return (
-                          <React.Fragment key={subj.id}>
-                            {subj.components.map((c) => {
-                              const key = makeCellKey(student.student_id, subj.id, c.component_code);
-                              return (
-                                <td
-                                  key={`${subj.id}-${c.component_code}`}
-                                  className="px-1.5 py-1.5 text-center border-r border-[#E2E8F0] dark:border-[#253044]"
-                                >
-                                  <ResultComponentCell
-                                    value={marks[key] ?? ''}
-                                    maxMarks={c.max_marks}
-                                    status={cellStatuses[key]}
-                                    errorMessage={cellErrors[key]}
-                                    onCellFocus={() => onCellFocus(key)}
-                                    onCellBlur={() => onCellBlur(key)}
-                                    onCommit={(val) =>
-                                      commitCell(
-                                        student.student_id,
-                                        subj.id,
-                                        c.component_code,
-                                        val
-                                      )
-                                    }
-                                    onValidationError={(typed, msg) =>
-                                      setCellValidationError(key, typed, msg)
-                                    }
-                                    onRetry={() =>
-                                      retryCell(student.student_id, subj.id, c.component_code)
-                                    }
-                                  />
-                                </td>
-                              );
-                            })}
-                            <td
-                              key={`${subj.id}-sub`}
-                              className="px-2 py-2 text-center text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/30 dark:bg-blue-950/10"
-                            >
-                              {subtotal !== null ? subtotal : '—'}
-                            </td>
-                          </React.Fragment>
-                        );
+                        return renderSubjectPartCells(blk.subject, true);
                       })}
 
                       <td className="px-3 py-2 text-center text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] border-r border-[#E2E8F0] dark:border-[#253044] font-heading">
@@ -919,9 +1157,33 @@ const Results: React.FC = () => {
                           )}
                         </td>
                       )}
-                      <td className="px-3 py-2 text-center text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] font-heading">
+                      <td className="px-3 py-2 text-center text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] font-heading border-r border-[#E2E8F0] dark:border-[#253044]">
                         {student.rank !== null && student.rank !== undefined ? student.rank : '—'}
                       </td>
+
+                      {gradeOnlySubjects.map((subj) => {
+                        const subjData = student.subjects.find((s) => s.subject_id === subj.id);
+                        return (
+                          <React.Fragment key={`go-cell-${subj.id}`}>
+                            {renderSubjectPartCells(subj, false)}
+                            {showPassFail && (
+                              <td className="px-2 py-2 text-center border-r border-[#E2E8F0] dark:border-[#253044]">
+                                {subjData?.grade ? (
+                                  <span
+                                    className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md text-xs font-bold border ${getGradeBadgeStyle(
+                                      subjData.grade
+                                    )}`}
+                                  >
+                                    {subjData.grade}
+                                  </span>
+                                ) : (
+                                  <span className="text-[#475569] text-xs">—</span>
+                                )}
+                              </td>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </tr>
                   );
                 })}
