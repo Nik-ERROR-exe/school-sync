@@ -200,6 +200,7 @@
   "delegations": {
     "nav_title": "Task Delegations",
     "sidebar_group": "Delegated tasks",
+    "timetable_manage": "Timetable Management",
     "title": "Task Delegations",
     "subtitle": "Temporarily delegate individual management modules to active teachers and revoke access at any time.",
     "rule_banner": "Each module can have at most one active holder. Delegated teachers keep their normal teacher features; permissions are checked on every request.",
