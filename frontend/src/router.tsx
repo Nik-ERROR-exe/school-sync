@@ -7,7 +7,7 @@ import { useKeepAlive } from './hooks/useKeepAlive';
 import Login from './pages/Login';
 import DashboardHome from './pages/DashboardHome';
 import Results from './pages/Results';
-import Timetable from './pages/Timetable';
+import Timetable, { AdminTimetableFlow } from './pages/Timetable';
 import Substitute from './pages/Substitute';
 import SubstituteManagement from './pages/admin/SubstituteManagement';
 import Students from './pages/admin/Students';
@@ -161,6 +161,13 @@ const timetableRoute = createRoute({
   component: Timetable,
 });
 
+const timetableManageRoute = createRoute({
+  getParentRoute: () => dashboardLayoutRoute,
+  path: '/timetable/manage',
+  beforeLoad: requireModuleGuard('TIMETABLE'),
+  component: AdminTimetableFlow,
+});
+
 const substituteRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/substitute',
@@ -267,6 +274,7 @@ const routeTree = rootRoute.addChildren([
     resultsRoute,              // Admin: /admin/results
     resultsEntryRoute,         // Teacher: /teacher/results-entry
     timetableRoute,
+    timetableManageRoute,
     substituteRoute,
     substituteManagementRoute,
     teacherSubstituteRoute,
