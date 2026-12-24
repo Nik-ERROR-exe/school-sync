@@ -85,7 +85,7 @@ test('Std 5 Semester and Unit summary text shows overall and own grade tables cl
   assert.equal(semSummary.overallGradeLine, 'Overall grade table: Std 1-8 A1-D');
   assert.equal(
     semSummary.ownGradeTablesLine,
-    'Own grade tables: EVS I = EVS-I marks, EVS II = EVS-II marks, other subjects = Std 1-8 A1-D',
+    'Own grade tables (used in all exams that show subject grades): EVS I = EVS-I marks, EVS II = EVS-II marks, other subjects = Std 1-8 A1-D',
   );
   assert.equal(semSummary.subjectGradesLine, null);
 
@@ -181,7 +181,7 @@ test('Std 9 Semester and Unit summary text shows exam unit scale and grade-only 
   assert.equal(semSummary.overallGradeLine, 'Overall grade table: Std 9-10 (A-E)');
   assert.equal(
     semSummary.ownGradeTablesLine,
-    'Own grade tables: W.S. = Std 9-10 W.S. (Marks), P.E. = Std 9-10 R.S.P./P.E. (Marks), other subjects = Std 9-10 (A-E)',
+    'Own grade tables (used in all exams that show subject grades): W.S. = Std 9-10 W.S. (Marks), P.E. = Std 9-10 R.S.P./P.E. (Marks), other subjects = Std 9-10 (A-E)',
   );
   assert.equal(semSummary.subjectGradesLine, null);
 
