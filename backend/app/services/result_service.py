@@ -85,6 +85,31 @@ class ClassExamComputation:
     show_pass_fail: bool = True
     groups: list[SubjectGroupConfig] = field(default_factory=list)
     group_results: dict[tuple[int, int], SubjectResult] = field(default_factory=dict)
+    read_only: bool = False
+    is_derived: bool = False
+    alias_of: Optional[dict] = None
+    not_configured_message: Optional[str] = None
+    source_exam_labels: list[str] = field(default_factory=list)
+    derived_subject_details: dict[tuple[int, int], dict] = field(default_factory=dict)
+    derived_group_details: dict[tuple[int, int], dict] = field(default_factory=dict)
+    partial_source_students: set[int] = field(default_factory=set)
+
+
+def _is_annual_exam_type(et: Optional[ExamType]) -> bool:
+    if et is None:
+        return False
+    name = (et.name or "").strip().lower()
+    cat = (getattr(et, "category", None) or "").strip().upper()
+    return cat == "ANNUAL" or name in ("annual", "annual exam", "final", "final exam")
+
+
+def _short_source_label(name: str, idx: int) -> str:
+    low = (name or "").strip().lower()
+    if "semester 1" in low or low in ("sem 1", "sem i", "term 1"):
+        return "Sem I"
+    if "semester 2" in low or low in ("sem 2", "sem ii", "term 2"):
+        return "Sem II"
+    return name or f"Exam {idx + 1}"
 
 
 @dataclass(frozen=True)
@@ -370,6 +395,15 @@ async def compute_class_exam_results(
     scheme_order_by_id: dict[int, int] = (
         {ss.subject_id: idx for idx, ss in enumerate(scheme.subjects)} if scheme else {}
     )
+
+    et_rows = list((await db.scalars(select(ExamType))).all())
+    et_by_id = {e.id: e for e in et_rows}
+    req_exam_type = et_by_id.get(exam_type_id)
+
+    effective_exam_type_id = exam_type_id
+    alias_of: Optional[dict] = None
+    read_only = False
+
     scheme_exam: Optional[ExamConfig] = None
     scheme_exam_by_id: dict[int, ExamConfig] = {}
     if scheme:
@@ -379,11 +413,58 @@ async def compute_class_exam_results(
                 scheme_exam = e
                 break
 
+    # Handle Annual exam: Std 1-8 aliases to final DIRECT exam (Semester 2); unconfigured returns notice
+    if _is_annual_exam_type(req_exam_type):
+        if scheme is None:
+            return ClassExamComputation(
+                school_class=school_class,
+                subjects=[],
+                subject_configs={},
+                students=[],
+                results_lookup={},
+                components_lookup={},
+                subject_results={},
+                overall_results={},
+                ranks={},
+                read_only=True,
+                not_configured_message="Annual result is not configured for this standard",
+            )
+        if scheme_exam is None:
+            final_direct = next(
+                (e for e in scheme.exams if e.is_final and e.kind == "DIRECT"),
+                None,
+            )
+            if final_direct is not None:
+                final_et = et_by_id.get(final_direct.exam_type_id)
+                effective_exam_type_id = final_direct.exam_type_id
+                scheme_exam = final_direct
+                read_only = True
+                alias_of = {
+                    "exam_type_id": final_direct.exam_type_id,
+                    "exam_name": final_et.name if final_et else f"Exam {final_direct.exam_type_id}",
+                }
+            else:
+                return ClassExamComputation(
+                    school_class=school_class,
+                    subjects=[],
+                    subject_configs={},
+                    students=[],
+                    results_lookup={},
+                    components_lookup={},
+                    subject_results={},
+                    overall_results={},
+                    ranks={},
+                    read_only=True,
+                    not_configured_message="Annual result is not configured for this standard",
+                )
+        elif scheme_exam.kind == "DERIVED":
+            read_only = True
+
     subjects = list(school_class.subjects or [])
     subject_map = {s.id: s for s in subjects}
 
     # Determine which exam_type_ids we need to load Result rows for
-    needed_exam_type_ids = {exam_type_id}
+    needed_exam_type_ids = {effective_exam_type_id}
     if scheme_exam and scheme_exam.kind == "DERIVED":
         needed_exam_type_ids = {
             src.source_exam_type_id
@@ -521,16 +602,18 @@ async def compute_class_exam_results(
             exam_grade_scale=ex_cfg.grade_scale if ex_cfg else None,
         )
 
+    is_derived = bool(scheme_exam and scheme_exam.kind == "DERIVED")
+    is_subset = bool(is_derived and scheme_exam and scheme_exam.method == "COMPONENT_SUBSET")
     exam_show_pass_fail = bool(scheme_exam.show_pass_fail) if scheme_exam is not None else True
     subject_configs: dict[int, SubjectConfig] = {
-        s.id: _subject_cfg_for_exam(s, exam_type_id, scheme_exam) for s in subjects
+        s.id: _subject_cfg_for_exam(s, effective_exam_type_id, scheme_exam) for s in subjects
     }
 
     results_by_key = {(r.student_id, r.subject_id, r.exam_type_id): r for r in results}
     results_lookup = {
         (r.student_id, r.subject_id): r
         for r in results
-        if r.exam_type_id == exam_type_id and r.student_id in {s.id for s in section_students}
+        if r.exam_type_id == effective_exam_type_id and r.student_id in {s.id for s in section_students}
     }
     components_lookup: dict[int, dict[str, Decimal]] = {}
     component_statuses_lookup: dict[int, dict[str, str]] = {}
@@ -593,13 +676,21 @@ async def compute_class_exam_results(
     overall_results_all: dict[int, ExamOverallResult] = {}
     rank_entries: list[StudentOverallEntry] = []
 
-    is_derived = bool(scheme_exam and scheme_exam.kind == "DERIVED")
-    is_subset = bool(is_derived and scheme_exam and scheme_exam.method == "COMPONENT_SUBSET")
     allowed_subject_ids = (
         set(scheme_exam.subject_filter)
         if scheme_exam and scheme_exam.subject_filter is not None
         else None
     )
+
+    source_exam_labels: list[str] = []
+    if is_derived and not is_subset and scheme_exam is not None:
+        for idx, src in enumerate(scheme_exam.sources):
+            src_ex = scheme_exam_by_id.get(src.source_exam_id)
+            src_et_id = src_ex.exam_type_id if src_ex else src.source_exam_type_id
+            src_et = et_by_id.get(src_et_id)
+            source_exam_labels.append(
+                _short_source_label(src_et.name if src_et else f"Exam {idx + 1}", idx)
+            )
 
     if is_derived and scheme_exam is not None:
         configured_subjects = [
@@ -647,6 +738,9 @@ async def compute_class_exam_results(
         )
     grouped_member_ids = {mid for _, mids in active_groups for mid in mids}
     group_results: dict[tuple[int, int], SubjectResult] = {}
+    derived_subject_details: dict[tuple[int, int], dict] = {}
+    derived_group_details: dict[tuple[int, int], dict] = {}
+    partial_source_students: set[int] = set()
 
     for student in all_scope_students:
         slot_reason: Optional[str] = None
@@ -695,9 +789,29 @@ async def compute_class_exam_results(
                     subject_configs[subj.id],
                     missing_source_policy=scheme.missing_source_policy if scheme else "USE_AVAILABLE",
                 )
+                if student.class_id == class_id and not is_subset:
+                    src_vals = [
+                        float(sr_src.marks_obtained)
+                        if (sr_src is not None and sr_src.status != "INCOMPLETE" and sr_src.marks_obtained is not None)
+                        else None
+                        for _, sr_src in source_srs
+                    ]
+                    avail_vals = [v for v in src_vals if v is not None]
+                    total_sum = sum(avail_vals) if avail_vals else None
+                    derived_subject_details[(student.id, subj.id)] = {
+                        "sources": src_vals,
+                        "total": total_sum,
+                    }
+                    if (
+                        subj.id in student_allowed_ids
+                        and subj.id not in grouped_member_ids
+                        and len(src_vals) > 1
+                        and 0 < len(avail_vals) < len(src_vals)
+                    ):
+                        partial_source_students.add(student.id)
             else:
                 cfg = subject_configs[subj.id]
-                r = results_by_key.get((student.id, subj.id, exam_type_id))
+                r = results_by_key.get((student.id, subj.id, effective_exam_type_id))
                 sr = compute_subject(_extract_part_inputs(r), cfg)
 
             stu_sr_by_subj[subj.id] = sr
@@ -750,6 +864,21 @@ async def compute_class_exam_results(
                     group_subj_cfg,
                     missing_source_policy=scheme.missing_source_policy if scheme else "USE_AVAILABLE",
                 )
+                if student.class_id == class_id:
+                    src_vals = [
+                        float(sr_src.marks_obtained)
+                        if (sr_src is not None and sr_src.status != "INCOMPLETE" and sr_src.marks_obtained is not None)
+                        else None
+                        for _, sr_src in group_source_srs
+                    ]
+                    avail_vals = [v for v in src_vals if v is not None]
+                    total_sum = sum(avail_vals) if avail_vals else None
+                    derived_group_details[(student.id, g.group_id)] = {
+                        "sources": src_vals,
+                        "total": total_sum,
+                    }
+                    if len(src_vals) > 1 and 0 < len(avail_vals) < len(src_vals):
+                        partial_source_students.add(student.id)
             else:
                 member_srs = [stu_sr_by_subj[mid] for mid in student_mids if mid in stu_sr_by_subj]
                 grp_sr = compute_subject_group(
@@ -812,7 +941,365 @@ async def compute_class_exam_results(
         show_pass_fail=exam_show_pass_fail,
         groups=[g for g, _ in active_groups],
         group_results=group_results,
+        read_only=read_only,
+        is_derived=(is_derived and not is_subset),
+        alias_of=alias_of,
+        source_exam_labels=source_exam_labels,
+        derived_subject_details=derived_subject_details,
+        derived_group_details=derived_group_details,
+        partial_source_students=partial_source_students,
     )
+
+
+def build_class_results_layout(
+    comp: ClassExamComputation,
+    subject_ids_filter: Optional[set[int]] = None,
+) -> tuple[dict, dict[int, dict[str, Any]]]:
+    """Build the canonical table layout and flattened cell map shared by UI and Excel export."""
+    if comp.not_configured_message:
+        return {
+            "read_only": True,
+            "is_derived": False,
+            "alias_of": None,
+            "not_configured_message": comp.not_configured_message,
+            "show_rank": False,
+            "show_result": False,
+            "show_remark": False,
+            "column_groups": [],
+        }, {}
+
+    subjects = [
+        s for s in comp.subjects
+        if subject_ids_filter is None or s.id in subject_ids_filter
+    ]
+    scored_subjects = [s for s in subjects if comp.subject_configs[s.id].kind != "GRADE_ONLY"]
+    grade_only_subjects = [s for s in subjects if comp.subject_configs[s.id].kind == "GRADE_ONLY"]
+    group_by_id = {g.group_id: g for g in comp.groups}
+
+    column_groups: list[dict] = []
+    seen_groups: set[int] = set()
+
+    if comp.is_derived:
+        src_labels = comp.source_exam_labels or ["Sem I", "Sem II"]
+
+        def _derived_sub_cols(prefix: str, include_grade: bool = False) -> list[dict]:
+            cols = [
+                {
+                    "key": f"{prefix}:src_{idx}",
+                    "label": lbl,
+                    "is_editable": False,
+                    "is_summary": False,
+                }
+                for idx, lbl in enumerate(src_labels)
+            ]
+            cols.append({
+                "key": f"{prefix}:total",
+                "label": "Total",
+                "is_editable": False,
+                "is_summary": False,
+            })
+            cols.append({
+                "key": f"{prefix}:avg",
+                "label": "Average",
+                "is_editable": False,
+                "is_summary": True,
+            })
+            if include_grade:
+                cols.append({
+                    "key": f"{prefix}:grade",
+                    "label": "Grade",
+                    "is_editable": False,
+                    "is_summary": True,
+                })
+            return cols
+
+        for s in scored_subjects:
+            gid = comp.subject_configs[s.id].group_id
+            if gid is not None and gid in group_by_id and subject_ids_filter is None:
+                if gid in seen_groups:
+                    continue
+                seen_groups.add(gid)
+                grp = group_by_id[gid]
+                column_groups.append({
+                    "id": f"grp_{gid}",
+                    "title": grp.name_en,
+                    "kind": "group",
+                    "group_id": gid,
+                    "sub_columns": _derived_sub_cols(f"grp_{gid}", include_grade=False),
+                })
+            else:
+                column_groups.append({
+                    "id": f"subj_{s.id}",
+                    "title": s.subject_name,
+                    "kind": "subject",
+                    "subject_id": s.id,
+                    "sub_columns": _derived_sub_cols(f"subj_{s.id}", include_grade=False),
+                })
+
+        column_groups.append({
+            "id": "overall",
+            "title": "Overall",
+            "kind": "overall",
+            "sub_columns": [
+                {"key": "overall:total", "label": "Grand Total", "is_editable": False, "is_summary": True},
+                {"key": "overall:percentage", "label": "%", "is_editable": False, "is_summary": True},
+                {"key": "overall:grade", "label": "Grade", "is_editable": False, "is_summary": True},
+                {"key": "overall:remark", "label": "Remark", "is_editable": False, "is_summary": True},
+                {"key": "overall:rank", "label": "Rank", "is_editable": False, "is_summary": True},
+            ],
+        })
+
+        for s in grade_only_subjects:
+            column_groups.append({
+                "id": f"go_{s.id}",
+                "title": s.subject_name,
+                "kind": "grade_only",
+                "subject_id": s.id,
+                "sub_columns": _derived_sub_cols(f"subj_{s.id}", include_grade=True),
+            })
+
+        cells_by_student: dict[int, dict[str, Any]] = {}
+        for stu in comp.students:
+            row_cells: dict[str, Any] = {}
+            for s in scored_subjects:
+                gid = comp.subject_configs[s.id].group_id
+                if gid is not None and gid in group_by_id and subject_ids_filter is None:
+                    detail = comp.derived_group_details.get((stu.id, gid), {})
+                    grp_sr = comp.group_results.get((stu.id, gid))
+                    src_vals = detail.get("sources") or [None] * len(src_labels)
+                    for idx in range(len(src_labels)):
+                        row_cells[f"grp_{gid}:src_{idx}"] = src_vals[idx] if idx < len(src_vals) else None
+                    row_cells[f"grp_{gid}:total"] = detail.get("total")
+                    row_cells[f"grp_{gid}:avg"] = (
+                        float(grp_sr.marks_obtained)
+                        if (grp_sr is not None and grp_sr.marks_obtained is not None)
+                        else None
+                    )
+                else:
+                    detail = comp.derived_subject_details.get((stu.id, s.id), {})
+                    sr = comp.subject_results.get((stu.id, s.id))
+                    src_vals = detail.get("sources") or [None] * len(src_labels)
+                    for idx in range(len(src_labels)):
+                        row_cells[f"subj_{s.id}:src_{idx}"] = src_vals[idx] if idx < len(src_vals) else None
+                    row_cells[f"subj_{s.id}:total"] = detail.get("total")
+                    row_cells[f"subj_{s.id}:avg"] = (
+                        float(sr.marks_obtained)
+                        if (sr is not None and sr.marks_obtained is not None)
+                        else None
+                    )
+
+            ov = comp.overall_results[stu.id]
+            has_any = ov.total_obtained is not None
+            row_cells["overall:total"] = float(ov.total_obtained) if has_any and ov.total_obtained is not None else None
+            row_cells["overall:percentage"] = float(ov.percentage) if has_any and ov.percentage is not None else None
+            row_cells["overall:grade"] = ov.grade if has_any else None
+            row_cells["overall:remark"] = ov.remark if has_any else None
+            row_cells["overall:rank"] = comp.ranks.get(stu.id)
+
+            for s in grade_only_subjects:
+                detail = comp.derived_subject_details.get((stu.id, s.id), {})
+                sr = comp.subject_results.get((stu.id, s.id))
+                src_vals = detail.get("sources") or [None] * len(src_labels)
+                for idx in range(len(src_labels)):
+                    row_cells[f"subj_{s.id}:src_{idx}"] = src_vals[idx] if idx < len(src_vals) else None
+                row_cells[f"subj_{s.id}:total"] = detail.get("total")
+                row_cells[f"subj_{s.id}:avg"] = (
+                    float(sr.marks_obtained)
+                    if (sr is not None and sr.marks_obtained is not None)
+                    else None
+                )
+                row_cells[f"subj_{s.id}:grade"] = sr.grade if sr is not None else None
+
+            cells_by_student[stu.id] = row_cells
+
+        return {
+            "read_only": True,
+            "is_derived": True,
+            "alias_of": None,
+            "not_configured_message": None,
+            "show_rank": True,
+            "show_result": False,
+            "show_remark": True,
+            "column_groups": column_groups,
+        }, cells_by_student
+
+    # DIRECT (or alias_of DIRECT) layout
+    for s in scored_subjects:
+        cfg = comp.subject_configs[s.id]
+        gid = cfg.group_id
+        if gid is not None and gid in group_by_id and subject_ids_filter is None:
+            if gid in seen_groups:
+                continue
+            seen_groups.add(gid)
+            grp = group_by_id[gid]
+            members = [m for m in scored_subjects if comp.subject_configs[m.id].group_id == gid]
+            member_cols = []
+            for m in members:
+                m_cfg = comp.subject_configs[m.id]
+                m_subs = [
+                    {
+                        "key": f"subj_{m.id}:comp_{c.component_code}",
+                        "label": c.display_label,
+                        "max_marks": float(c.max_marks),
+                        "is_editable": not comp.read_only,
+                        "is_summary": False,
+                    }
+                    for c in m_cfg.components
+                ]
+                m_subs.append({
+                    "key": f"subj_{m.id}:subtotal",
+                    "label": "एकूण",
+                    "is_editable": False,
+                    "is_summary": True,
+                })
+                member_cols.append({
+                    "id": f"subj_{m.id}",
+                    "title": m.subject_name,
+                    "subject_id": m.id,
+                    "sub_columns": m_subs,
+                })
+            grp_summary_cols = [
+                {"key": f"grp_{gid}:total", "label": "Total", "is_editable": False, "is_summary": True},
+            ]
+            if comp.show_pass_fail:
+                grp_summary_cols.extend([
+                    {"key": f"grp_{gid}:grade", "label": "Grade", "is_editable": False, "is_summary": True},
+                    {"key": f"grp_{gid}:result", "label": "Result", "is_editable": False, "is_summary": True},
+                ])
+            column_groups.append({
+                "id": f"grp_{gid}",
+                "title": grp.name_en,
+                "kind": "group",
+                "group_id": gid,
+                "members": member_cols,
+                "summary_columns": grp_summary_cols,
+                "sub_columns": [sc for mc in member_cols for sc in mc["sub_columns"]] + grp_summary_cols,
+            })
+        else:
+            s_subs = [
+                {
+                    "key": f"subj_{s.id}:comp_{c.component_code}",
+                    "label": c.display_label,
+                    "max_marks": float(c.max_marks),
+                    "is_editable": not comp.read_only,
+                    "is_summary": False,
+                }
+                for c in cfg.components
+            ]
+            s_subs.append({
+                "key": f"subj_{s.id}:subtotal",
+                "label": "एकूण",
+                "is_editable": False,
+                "is_summary": True,
+            })
+            column_groups.append({
+                "id": f"subj_{s.id}",
+                "title": s.subject_name,
+                "kind": "subject",
+                "subject_id": s.id,
+                "sub_columns": s_subs,
+            })
+
+    overall_subs = [
+        {"key": "overall:total", "label": "Total", "is_editable": False, "is_summary": True},
+        {"key": "overall:percentage", "label": "%", "is_editable": False, "is_summary": True},
+        {"key": "overall:grade", "label": "Grade", "is_editable": False, "is_summary": True},
+    ]
+    if comp.show_pass_fail:
+        overall_subs.append(
+            {"key": "overall:result", "label": "Result", "is_editable": False, "is_summary": True}
+        )
+    column_groups.append({
+        "id": "overall",
+        "title": "Overall",
+        "kind": "overall",
+        "sub_columns": overall_subs,
+    })
+
+    for s in grade_only_subjects:
+        cfg = comp.subject_configs[s.id]
+        go_subs = [
+            {
+                "key": f"subj_{s.id}:comp_{c.component_code}",
+                "label": c.display_label if len(cfg.components) > 1 else "Mark",
+                "max_marks": float(c.max_marks),
+                "is_editable": not comp.read_only,
+                "is_summary": False,
+            }
+            for c in cfg.components
+        ]
+        if not go_subs:
+            go_subs.append({
+                "key": f"subj_{s.id}:subtotal",
+                "label": "Mark",
+                "is_editable": False,
+                "is_summary": False,
+            })
+        if comp.show_pass_fail:
+            go_subs.append({
+                "key": f"subj_{s.id}:grade",
+                "label": "Grade",
+                "is_editable": False,
+                "is_summary": True,
+            })
+        column_groups.append({
+            "id": f"go_{s.id}",
+            "title": s.subject_name,
+            "kind": "grade_only",
+            "subject_id": s.id,
+            "sub_columns": go_subs,
+        })
+
+    cells_by_student = {}
+    for stu in comp.students:
+        row_cells = {}
+        for s in subjects:
+            cfg = comp.subject_configs[s.id]
+            r = comp.results_lookup.get((stu.id, s.id))
+            sr = comp.subject_results[(stu.id, s.id)]
+            comps = comp.components_lookup.get(r.id, {}) if r else {}
+            statuses = comp.component_statuses_lookup.get(r.id, {}) if r else {}
+            for c in cfg.components:
+                st = statuses.get(c.component_code, "ENTERED")
+                if st == "ABSENT":
+                    row_cells[f"subj_{s.id}:comp_{c.component_code}"] = "AB"
+                elif st == "EXEMPT":
+                    row_cells[f"subj_{s.id}:comp_{c.component_code}"] = "EX"
+                else:
+                    row_cells[f"subj_{s.id}:comp_{c.component_code}"] = (
+                        float(comps[c.component_code]) if c.component_code in comps else None
+                    )
+            row_cells[f"subj_{s.id}:subtotal"] = (
+                float(sr.marks_obtained) if sr.marks_obtained is not None else None
+            )
+            row_cells[f"subj_{s.id}:grade"] = sr.grade
+        for g in comp.groups:
+            grp_sr = comp.group_results.get((stu.id, g.group_id))
+            if grp_sr is not None:
+                row_cells[f"grp_{g.group_id}:total"] = (
+                    float(grp_sr.marks_obtained) if grp_sr.marks_obtained is not None else None
+                )
+                row_cells[f"grp_{g.group_id}:grade"] = grp_sr.grade
+                row_cells[f"grp_{g.group_id}:result"] = grp_sr.status
+        ov = comp.overall_results[stu.id]
+        has_any = ov.total_obtained is not None
+        row_cells["overall:total"] = float(ov.total_obtained) if has_any and ov.total_obtained is not None else None
+        row_cells["overall:percentage"] = float(ov.percentage) if has_any and ov.percentage is not None else None
+        row_cells["overall:grade"] = ov.grade if has_any else None
+        row_cells["overall:result"] = ov.result_status if has_any else None
+        row_cells["overall:rank"] = comp.ranks.get(stu.id)
+        cells_by_student[stu.id] = row_cells
+
+    return {
+        "read_only": comp.read_only,
+        "is_derived": False,
+        "alias_of": comp.alias_of,
+        "not_configured_message": None,
+        "show_rank": True,
+        "show_result": comp.show_pass_fail,
+        "show_remark": False,
+        "column_groups": column_groups,
+    }, cells_by_student
 
 
 async def calculate_class_overall_results(db: AsyncSession, class_id: int, exam_type_id: int) -> dict:
