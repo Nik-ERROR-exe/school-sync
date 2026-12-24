@@ -76,6 +76,41 @@ interface StudentSubjectData {
   result_id: number | null;
 }
 
+interface LayoutSubColumn {
+  key: string;
+  label: string;
+  max_marks?: number;
+  is_editable?: boolean;
+  is_summary?: boolean;
+}
+
+interface LayoutColumnGroup {
+  id: string;
+  title: string;
+  kind: 'subject' | 'group' | 'overall' | 'grade_only';
+  subject_id?: number;
+  group_id?: number;
+  members?: {
+    id: string;
+    title: string;
+    subject_id: number;
+    sub_columns: LayoutSubColumn[];
+  }[];
+  summary_columns?: LayoutSubColumn[];
+  sub_columns: LayoutSubColumn[];
+}
+
+interface ResultsLayout {
+  read_only: boolean;
+  is_derived: boolean;
+  alias_of: { exam_type_id: number; exam_name: string } | null;
+  not_configured_message: string | null;
+  show_rank: boolean;
+  show_result: boolean;
+  show_remark: boolean;
+  column_groups: LayoutColumnGroup[];
+}
+
 interface StudentResult {
   student_id: number;
   roll_no: string;
@@ -84,8 +119,11 @@ interface StudentResult {
   total_max: number;
   percentage: number | null;
   grade: string | null;
+  remark?: string | null;
   result_status: 'PASS' | 'FAIL' | 'INCOMPLETE' | null;
   rank: number | null;
+  partial_source?: boolean;
+  cells?: Record<string, string | number | null>;
   subjects: StudentSubjectData[];
   group_results?: Record<string, ResultCellGroupDTO>;
 }
@@ -398,6 +436,7 @@ const Results: React.FC = () => {
   const [groups, setGroups] = useState<GroupConfig[]>([]);
   const [students, setStudents] = useState<StudentResult[]>([]);
   const [showPassFail, setShowPassFail] = useState<boolean>(true);
+  const [layout, setLayout] = useState<ResultsLayout | null>(null);
   const [marks, setMarks] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -445,6 +484,7 @@ const Results: React.FC = () => {
     setSubjects(subjectList);
     setGroups(groupList);
     setShowPassFail(data.show_pass_fail !== false);
+    setLayout(data.layout || null);
 
     const newMarks: Record<string, string> = {};
 
@@ -471,6 +511,7 @@ const Results: React.FC = () => {
       setSubjects([]);
       setGroups([]);
       setShowPassFail(true);
+      setLayout(null);
       setMarks({});
       return;
     }
@@ -713,6 +754,15 @@ const Results: React.FC = () => {
             Fetching student score records for this exam
           </p>
         </div>
+      ) : layout?.not_configured_message ? (
+        <div className="rounded-2xl border border-dashed border-[#CBD5E1] dark:border-[#253044] bg-white dark:bg-[#10151F] p-8 md:p-10 text-center animate-card-enter">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/40 text-amber-600 dark:text-amber-400 mx-auto mb-3 shadow-2xs">
+            <AlertCircle className="w-5 h-5" />
+          </div>
+          <h3 className="font-heading text-sm md:text-base font-bold text-[#0F172A] dark:text-[#F8FAFC]">
+            {layout.not_configured_message}
+          </h3>
+        </div>
       ) : students.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-[#CBD5E1] dark:border-[#253044] bg-white dark:bg-[#10151F] p-8 md:p-10 text-center animate-card-enter">
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/40 text-amber-600 dark:text-amber-400 mx-auto mb-3 shadow-2xs">
@@ -752,10 +802,26 @@ const Results: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#475569] dark:text-[#94A3B8]">
-              <Edit3 className="w-3.5 h-3.5 text-[#1769FF] dark:text-[#3B82F6]" />
-              <span>Click any mark to edit & auto-save</span>
+              {layout?.read_only ? (
+                <span>
+                  {layout.alias_of
+                    ? `Annual result = ${layout.alias_of.exam_name} result (Read-only)`
+                    : 'Read-only Annual summary'}
+                </span>
+              ) : (
+                <>
+                  <Edit3 className="w-3.5 h-3.5 text-[#1769FF] dark:text-[#3B82F6]" />
+                  <span>Click any mark to edit & auto-save</span>
+                </>
+              )}
             </div>
           </div>
+
+          {layout?.alias_of && (
+            <div className="px-5 py-2.5 border-b border-blue-200 dark:border-blue-900/50 bg-blue-50/70 dark:bg-blue-950/30 text-xs font-semibold text-[#1769FF] dark:text-[#60A5FA]">
+              Annual result = {layout.alias_of.exam_name} result
+            </div>
+          )}
 
           {/* Unconfigured subjects banner */}
           {unconfiguredSubjects.length > 0 && (
@@ -769,6 +835,156 @@ const Results: React.FC = () => {
           )}
 
           {/* Table */}
+          {layout?.read_only && layout.column_groups.length > 0 ? (
+            <div className="overflow-x-auto">
+              {(() => {
+                const colGroups = layout.column_groups;
+                const hasMemberGroups = colGroups.some((g) => g.members && g.members.length > 0);
+                const flatSubs = colGroups.flatMap((g) => g.sub_columns);
+                const headerRows = hasMemberGroups ? 3 : 2;
+                return (
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29]">
+                        <th
+                          rowSpan={headerRows}
+                          className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] sticky left-0 z-20 bg-[#F8FAFC] dark:bg-[#161D29] border-r border-[#E2E8F0] dark:border-[#253044] w-20 min-w-20"
+                        >
+                          Roll No
+                        </th>
+                        <th
+                          rowSpan={headerRows}
+                          className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] sticky left-20 z-20 bg-[#F8FAFC] dark:bg-[#161D29] border-r border-[#E2E8F0] dark:border-[#253044] min-w-44 shadow-xs"
+                        >
+                          Student
+                        </th>
+                        {colGroups.map((g) => (
+                          <th
+                            key={g.id}
+                            colSpan={g.sub_columns.length}
+                            rowSpan={hasMemberGroups && (!g.members || g.members.length === 0) ? 2 : 1}
+                            className={`px-3 py-2.5 text-xs font-bold uppercase tracking-wider text-center border-r border-[#E2E8F0] dark:border-[#253044] ${
+                              g.kind === 'group'
+                                ? 'text-[#1769FF] dark:text-[#3B82F6] bg-blue-50/40 dark:bg-blue-950/20'
+                                : 'text-[#475569] dark:text-[#94A3B8]'
+                            }`}
+                          >
+                            {g.title}
+                          </th>
+                        ))}
+                      </tr>
+                      {hasMemberGroups && (
+                        <tr className="border-b border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29]">
+                          {colGroups.map((g) => {
+                            if (!g.members || g.members.length === 0) return null;
+                            return (
+                              <React.Fragment key={`mid-${g.id}`}>
+                                {g.members.map((m) => (
+                                  <th
+                                    key={m.id}
+                                    colSpan={m.sub_columns.length}
+                                    className="px-2 py-2 text-[11px] font-bold text-[#475569] dark:text-[#94A3B8] text-center border-r border-[#E2E8F0] dark:border-[#253044]"
+                                  >
+                                    {m.title}
+                                  </th>
+                                ))}
+                                {g.summary_columns && g.summary_columns.length > 0 && (
+                                  <th
+                                    colSpan={g.summary_columns.length}
+                                    className="px-2 py-2 text-[11px] font-bold text-[#1769FF] text-center border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20"
+                                  >
+                                    Group Total
+                                  </th>
+                                )}
+                              </React.Fragment>
+                            );
+                          })}
+                        </tr>
+                      )}
+                      <tr className="border-b border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29]">
+                        {flatSubs.map((sc) => (
+                          <th
+                            key={sc.key}
+                            className={`px-2 py-2 text-[10px] font-bold uppercase tracking-wider text-center min-w-16 border-r border-[#E2E8F0] dark:border-[#253044] ${
+                              sc.is_summary
+                                ? 'text-[#1769FF] dark:text-[#3B82F6] bg-blue-50/30 dark:bg-blue-950/10'
+                                : 'text-[#475569] dark:text-[#94A3B8]'
+                            }`}
+                          >
+                            <div className="truncate">{sc.label}</div>
+                            {sc.max_marks !== undefined && (
+                              <div className="text-[9px] font-mono font-normal text-slate-400">
+                                /{sc.max_marks}
+                              </div>
+                            )}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#253044]">
+                      {students.map((student) => (
+                        <tr
+                          key={student.student_id}
+                          className="group hover:bg-blue-50/40 dark:hover:bg-blue-950/20 transition-colors"
+                        >
+                          <td className="px-4 py-2 text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] sticky left-0 z-10 bg-white dark:bg-[#10151F] border-r border-[#E2E8F0] dark:border-[#253044]">
+                            {student.roll_no}
+                          </td>
+                          <td className="px-4 py-2 text-xs md:text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC] sticky left-20 z-10 bg-white dark:bg-[#10151F] border-r border-[#E2E8F0] dark:border-[#253044] shadow-xs">
+                            <div>{student.name}</div>
+                            {student.partial_source && (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-semibold">
+                                1 semester only
+                              </span>
+                            )}
+                          </td>
+                          {flatSubs.map((sc) => {
+                            const val = student.cells?.[sc.key];
+                            const isGradeCol = sc.key.endsWith(':grade');
+                            const isResultCol = sc.key.endsWith(':result');
+                            return (
+                              <td
+                                key={sc.key}
+                                className={`px-2 py-2 text-center text-xs border-r border-[#E2E8F0] dark:border-[#253044] ${
+                                  sc.is_summary
+                                    ? 'font-bold text-[#0F172A] dark:text-[#F8FAFC] bg-blue-50/20 dark:bg-blue-950/10'
+                                    : 'text-[#0F172A] dark:text-[#F8FAFC]'
+                                }`}
+                              >
+                                {val === null || val === undefined || val === '' ? (
+                                  <span className="text-slate-400">-</span>
+                                ) : isGradeCol ? (
+                                  <span
+                                    className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md text-xs font-bold border ${getGradeBadgeStyle(
+                                      String(val)
+                                    )}`}
+                                  >
+                                    {val}
+                                  </span>
+                                ) : isResultCol ? (
+                                  <span
+                                    className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md text-xs font-bold border ${getResultStatusBadgeStyle(
+                                      String(val)
+                                    )}`}
+                                  >
+                                    {val}
+                                  </span>
+                                ) : sc.key === 'overall:percentage' ? (
+                                  `${val}%`
+                                ) : (
+                                  String(val)
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                );
+              })()}
+            </div>
+          ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -1190,6 +1406,7 @@ const Results: React.FC = () => {
               </tbody>
             </table>
           </div>
+          )}
         </div>
       )}
     </div>
