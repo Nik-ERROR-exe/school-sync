@@ -32,7 +32,14 @@ interface ExamType {
   id: number;
   name: string;
   weightage: number;
+  category?: string | null;
 }
+
+const isAnnualExamType = (exam: ExamType): boolean => {
+  const name = (exam.name || '').trim().toLowerCase();
+  const cat = (exam.category || '').trim().toUpperCase();
+  return cat === 'ANNUAL' || name === 'annual' || name === 'annual exam' || name === 'final' || name === 'final exam';
+};
 
 interface ComponentConfig {
   component_code: string;
@@ -458,10 +465,12 @@ const ResultsEntry: React.FC = () => {
             label="Exam Type"
             icon={<GraduationCap className="w-3.5 h-3.5" />}
             placeholder="Select Exam"
-            options={examTypes.map((exam) => ({
-              value: exam.id,
-              label: exam.name,
-            }))}
+            options={examTypes
+              .filter((exam) => !isAnnualExamType(exam))
+              .map((exam) => ({
+                value: exam.id,
+                label: exam.name,
+              }))}
             value={selectedExam}
             onChange={(val) => setSelectedExam(val as number)}
           />
