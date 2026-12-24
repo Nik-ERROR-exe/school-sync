@@ -2120,6 +2120,21 @@ async def _run_scheme_validation(
                         f"Subject group '{sg.name_en}' pass marks ({sg.pass_marks}) exceed member max total ({grp_max}) in exam {de.exam_type_id}."
                     )
 
+    # Warn if a SCORED subject has its own PERCENT table that differs from the rulebook overall table
+    for ss in scheme.subjects:
+        if (
+            ss.kind == "SCORED"
+            and ss.grade_scale_id
+            and ss.grade_scale is not None
+            and ss.grade_scale.basis == "PERCENT"
+            and ss.grade_scale_id != scheme.overall_scale_id
+        ):
+            sname = ss.subject.subject_name if ss.subject else f"Subject {ss.subject_id}"
+            warnings.append(
+                f"Scored subject '{sname}' uses its own percent grade table ('{ss.grade_scale.name}') "
+                f"that differs from the rulebook table (probably unintended)."
+            )
+
     # Warn if a subject uses its own MARKS-based scale and its max marks differ across exams showing subject grades
     for ss in scheme.subjects:
         if not ss.grade_scale_id or ss.grade_scale is None or ss.grade_scale.basis != "MARKS":
