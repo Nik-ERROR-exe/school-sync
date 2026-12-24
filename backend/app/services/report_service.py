@@ -363,6 +363,166 @@ def _write_grouped_excel_sheet(
     ws.freeze_panes = f"C{row_sub + 1}"
 
 
+def _write_layout_excel_sheet(
+    ws,
+    payload: dict,
+    *,
+    title_font: Font,
+    subtitle_font: Font,
+    group_font: Font,
+    sub_font: Font,
+    data_font: Font,
+    bold_font: Font,
+    group_fill: PatternFill,
+    sub_fill: PatternFill,
+    alt_fill: PatternFill,
+    subtotal_fill: PatternFill,
+    center: Alignment,
+    left: Alignment,
+    thin_border: Border,
+) -> None:
+    """Write Excel sheet directly from the canonical backend layout object."""
+    school_name = payload.get("school_name") or "School"
+    class_display = payload.get("class_display") or ""
+    exam_name = payload.get("exam_name") or ""
+    students = payload.get("students") or []
+    layout = payload.get("layout") or {}
+    col_groups = layout.get("column_groups") or []
+    is_derived = bool(layout.get("is_derived", False))
+    academic_year = get_current_academic_year()
+
+    has_member_groups = any(bool(g.get("members")) for g in col_groups)
+    flat_sub_cols: list[dict] = [sc for g in col_groups for sc in (g.get("sub_columns") or [])]
+
+    leading_cols = 2
+    total_cols = leading_cols + len(flat_sub_cols)
+    last_col_letter = get_column_letter(max(total_cols, 2))
+
+    ws.merge_cells(f"A1:{last_col_letter}1")
+    ws["A1"] = school_name
+    ws["A1"].font = title_font
+    ws["A1"].alignment = center
+    ws.row_dimensions[1].height = 28
+
+    ws.merge_cells(f"A2:{last_col_letter}2")
+    parts = [p for p in [f"Class: {class_display}" if class_display else "", exam_name, f"AY {academic_year}" if academic_year else ""] if p]
+    ws["A2"] = "  •  ".join(parts)
+    ws["A2"].font = subtitle_font
+    ws["A2"].alignment = center
+    ws.row_dimensions[2].height = 20
+
+    row_top = 3
+    row_mid = 4 if has_member_groups else 3
+    row_sub = 5 if has_member_groups else 4
+
+    ws.cell(row=row_top, column=1, value="Roll No")
+    ws.merge_cells(start_row=row_top, start_column=1, end_row=row_sub, end_column=1)
+    ws.cell(row=row_top, column=2, value="Student Name")
+    ws.merge_cells(start_row=row_top, start_column=2, end_row=row_sub, end_column=2)
+
+    col = leading_cols + 1
+    summary_col_indices: set[int] = set()
+    col_widths: list[tuple[int, float]] = []
+
+    for g in col_groups:
+        subs = g.get("sub_columns") or []
+        span = len(subs)
+        if span == 0:
+            continue
+        if not is_derived and g.get("kind") == "overall":
+            for sc in subs:
+                lbl = sc.get("label") or ""
+                ws.cell(row=row_top, column=col, value=lbl)
+                ws.merge_cells(start_row=row_top, start_column=col, end_row=row_sub, end_column=col)
+                if sc.get("is_summary"):
+                    summary_col_indices.add(col)
+                col_widths.append((col, 11))
+                col += 1
+            continue
+
+        ws.cell(row=row_top, column=col, value=g.get("title") or "")
+        if has_member_groups and g.get("members"):
+            if span > 1:
+                ws.merge_cells(start_row=row_top, start_column=col, end_row=row_top, end_column=col + span - 1)
+            mcol = col
+            for m in g.get("members") or []:
+                m_subs = m.get("sub_columns") or []
+                if m_subs:
+                    ws.cell(row=row_mid, column=mcol, value=m.get("title") or "")
+                    if len(m_subs) > 1:
+                        ws.merge_cells(start_row=row_mid, start_column=mcol, end_row=row_mid, end_column=mcol + len(m_subs) - 1)
+                    mcol += len(m_subs)
+            sum_subs = g.get("summary_columns") or []
+            if sum_subs:
+                ws.cell(row=row_mid, column=mcol, value="Group Total")
+                if len(sum_subs) > 1:
+                    ws.merge_cells(start_row=row_mid, start_column=mcol, end_row=row_mid, end_column=mcol + len(sum_subs) - 1)
+        elif has_member_groups:
+            ws.merge_cells(start_row=row_top, start_column=col, end_row=row_mid, end_column=col + span - 1)
+        else:
+            if span > 1:
+                ws.merge_cells(start_row=row_top, start_column=col, end_row=row_top, end_column=col + span - 1)
+
+        for sc in subs:
+            lbl = sc.get("label") or ""
+            mx = sc.get("max_marks")
+            ws.cell(
+                row=row_sub,
+                column=col,
+                value=f"{lbl}\n/{mx:g}" if isinstance(mx, (int, float)) else lbl,
+            )
+            if sc.get("is_summary"):
+                summary_col_indices.add(col)
+            col_widths.append((col, 12 if sc.get("key") == "overall:remark" else 10))
+            col += 1
+
+    header_rows = (row_top, row_mid, row_sub) if has_member_groups else (row_top, row_sub)
+    for r in header_rows:
+        for c in range(1, total_cols + 1):
+            cell = ws.cell(row=r, column=c)
+            cell.font = group_font if r in (row_top, row_mid) and r != row_sub else sub_font
+            cell.fill = group_fill if r == row_top else sub_fill
+            cell.alignment = center
+            cell.border = thin_border
+    ws.row_dimensions[row_top].height = 24
+    if has_member_groups:
+        ws.row_dimensions[row_mid].height = 22
+    ws.row_dimensions[row_sub].height = 34
+
+    for idx, stu in enumerate(students):
+        r = row_sub + 1 + idx
+        name_val = stu.get("name") or ""
+        if stu.get("partial_source"):
+            name_val = f"{name_val} (1 semester only)"
+        ws.cell(row=r, column=1, value=stu.get("roll_no") or "")
+        ws.cell(row=r, column=2, value=name_val)
+
+        cells = stu.get("cells") or {}
+        for c_offset, sc in enumerate(flat_sub_cols):
+            c_idx = leading_cols + 1 + c_offset
+            val = cells.get(sc.get("key"))
+            if val is None:
+                ws.cell(row=r, column=c_idx, value="-" if is_derived else "")
+            else:
+                ws.cell(row=r, column=c_idx, value=val)
+
+        for c in range(1, total_cols + 1):
+            cell = ws.cell(row=r, column=c)
+            cell.font = bold_font if c in summary_col_indices else data_font
+            cell.border = thin_border
+            cell.alignment = left if c == 2 else center
+            if c in summary_col_indices:
+                cell.fill = subtotal_fill
+            elif idx % 2 == 1:
+                cell.fill = alt_fill
+
+    ws.column_dimensions[get_column_letter(1)].width = 10
+    ws.column_dimensions[get_column_letter(2)].width = 28
+    for col_idx, width in col_widths:
+        ws.column_dimensions[get_column_letter(col_idx)].width = width
+    ws.freeze_panes = f"C{row_sub + 1}"
+
+
 def generate_results_excel(payload: dict) -> BytesIO:
     school_name = payload.get("school_name") or "School"
     class_display = payload.get("class_display") or ""
@@ -397,6 +557,29 @@ def generate_results_excel(payload: dict) -> BytesIO:
         top=Side(style="thin", color="E2E8F0"),
         bottom=Side(style="thin", color="E2E8F0"),
     )
+
+    if payload.get("layout"):
+        _write_layout_excel_sheet(
+            ws,
+            payload,
+            title_font=title_font,
+            subtitle_font=subtitle_font,
+            group_font=group_font,
+            sub_font=sub_font,
+            data_font=data_font,
+            bold_font=bold_font,
+            group_fill=group_fill,
+            sub_fill=sub_fill,
+            alt_fill=alt_fill,
+            subtotal_fill=subtotal_fill,
+            center=center,
+            left=left,
+            thin_border=thin_border,
+        )
+        buffer = BytesIO()
+        wb.save(buffer)
+        buffer.seek(0)
+        return buffer
 
     has_groups_or_grade_only = bool(payload.get("groups")) or any(
         s.get("kind") == "GRADE_ONLY" for s in subjects
