@@ -69,7 +69,7 @@ export function buildExamSummary(
       overallGradeLine,
       ownGradeTablesLine:
         showPF && ownScaleEntries.length > 0
-          ? `Own grade tables: ${ownScaleEntries.join(', ')}, other subjects = ${rulebookScaleName}`
+          ? `Own grade tables (used in all exams that show subject grades): ${ownScaleEntries.join(', ')}, other subjects = ${rulebookScaleName}`
           : null,
       subjectGradesLine: showPF ? null : 'Subject grades: not shown, only the overall grade',
       passFailLine: `Pass/Fail shown: ${showPF ? 'Yes' : 'No'}`,
@@ -148,7 +148,7 @@ export function buildExamSummary(
     overallGradeLine,
     ownGradeTablesLine:
       showPF && ownScaleEntries.length > 0
-        ? `Own grade tables: ${ownScaleEntries.join(', ')}, other subjects = ${rulebookScaleName}`
+        ? `Own grade tables (used in all exams that show subject grades): ${ownScaleEntries.join(', ')}, other subjects = ${rulebookScaleName}`
         : null,
     subjectGradesLine: showPF ? null : 'Subject grades: not shown, only the overall grade',
     passFailLine: `Pass/Fail shown: ${showPF ? 'Yes' : 'No'}`,
