@@ -9,6 +9,7 @@ from app.models.teacher_class_subject import TeacherClassSubject
 from app.schemas.result import ResultResponse, ResultSubmitRequest, ResultBatchCreateWithComponents
 from app.schemas.result_component import ResultCellPatchRequest, ResultCellSubjectResponse
 from app.services.result_service import (
+    build_class_results_layout,
     compute_class_exam_results,
     create_result_batch_with_components,
     patch_result_cell,
@@ -146,6 +147,7 @@ async def get_results_by_class_and_exam(
             ],
         })
 
+    layout, cells_by_student = build_class_results_layout(comp, subject_ids_filter=teacher_subject_ids)
     students_list = []
     for student in comp.students:
         student_subjects = []
@@ -183,9 +185,20 @@ async def get_results_by_class_and_exam(
             "total_max": float(ov.total_max),
             "percentage": float(ov.percentage) if ov.percentage is not None else None,
             "grade": ov.grade,
+            "remark": ov.remark,
             "result_status": ov.result_status,
             "rank": comp.ranks.get(student.id),
+            "partial_source": student.id in comp.partial_source_students,
+            "cells": cells_by_student.get(student.id, {}),
             "subjects": student_subjects,
         })
 
-    return {"students": students_list, "subjects": subject_list, "show_pass_fail": comp.show_pass_fail}
+    return {
+        "students": students_list,
+        "subjects": subject_list,
+        "show_pass_fail": comp.show_pass_fail,
+        "read_only": layout["read_only"],
+        "alias_of": layout["alias_of"],
+        "not_configured_message": layout["not_configured_message"],
+        "layout": layout,
+    }
