@@ -16,6 +16,7 @@ from app.models.exam_type import ExamType
 from app.schemas.result import ResultResponse, ResultUpdate, ResultBatchCreateWithComponents
 from app.schemas.result_component import ResultCellPatchRequest, ResultCellSubjectResponse
 from app.services.result_service import (
+    build_class_results_layout,
     compute_class_exam_results,
     create_result_batch_with_components,
     patch_result_cell,
@@ -151,6 +152,7 @@ async def get_results_by_class_and_exam(
         for g in comp.groups
     ]
 
+    layout, cells_by_student = build_class_results_layout(comp)
     students_list = []
     for student in comp.students:
         student_subjects = []
@@ -203,8 +205,11 @@ async def get_results_by_class_and_exam(
             "total_max": float(ov.total_max),
             "percentage": float(ov.percentage) if ov.percentage is not None else None,
             "grade": ov.grade,
+            "remark": ov.remark,
             "result_status": ov.result_status,
             "rank": comp.ranks.get(student.id),
+            "partial_source": student.id in comp.partial_source_students,
+            "cells": cells_by_student.get(student.id, {}),
             "subjects": student_subjects,
             "group_results": group_results_map,
         })
@@ -214,6 +219,10 @@ async def get_results_by_class_and_exam(
         "subjects": subject_list,
         "groups": groups_list,
         "show_pass_fail": comp.show_pass_fail,
+        "read_only": layout["read_only"],
+        "alias_of": layout["alias_of"],
+        "not_configured_message": layout["not_configured_message"],
+        "layout": layout,
     }
 
 
@@ -281,6 +290,11 @@ async def export_results(
     comp = await compute_class_exam_results(db, class_id, exam_type_id)
     if comp.school_class is None:
         raise HTTPException(status_code=404, detail="Class not found")
+    if comp.not_configured_message:
+        raise HTTPException(status_code=400, detail=comp.not_configured_message)
+
+    layout, cells_by_student = build_class_results_layout(comp)
+    effective_exam_name = comp.alias_of["exam_name"] if comp.alias_of else exam_type.name
 
     payload_subjects = []
     for s in comp.subjects:
@@ -342,12 +356,15 @@ async def export_results(
         payload_students.append({
             "roll_no": student.roll_no or "",
             "name": student.name,
+            "partial_source": student.id in comp.partial_source_students,
+            "cells": cells_by_student.get(student.id, {}),
             "subject_data": subject_data,
             "group_results": group_results_map,
             "grand_total": float(ov.total_obtained) if has_any and ov.total_obtained is not None else None,
             "grand_max": float(ov.total_max) if has_any else None,
             "percentage": float(ov.percentage) if has_any and ov.percentage is not None else None,
             "grade": ov.grade or "",
+            "remark": ov.remark or "",
             "result_status": ov.result_status,
             "rank": comp.ranks.get(student.id),
         })
@@ -355,8 +372,9 @@ async def export_results(
     payload = {
         "school_name": "Amarkor Vidyalaya",
         "class_display": f"{comp.school_class.class_name} - {comp.school_class.division}",
-        "exam_name": exam_type.name,
+        "exam_name": effective_exam_name,
         "show_pass_fail": comp.show_pass_fail,
+        "layout": layout,
         "subjects": payload_subjects,
         "groups": payload_groups,
         "students": payload_students,
