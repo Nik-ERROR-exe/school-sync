@@ -342,6 +342,7 @@ const SubjectMaxMarks: React.FC = () => {
   const [copyExamTargetId, setCopyExamTargetId] = useState<number | ''>('');
   const [step1AdvancedOpen, setStep1AdvancedOpen] = useState(false);
   const [advancedOptionsOpen, setAdvancedOptionsOpen] = useState(false);
+  const [extraColsByScheme, setExtraColsByScheme] = useState<Record<number, boolean>>({});
   const [selectedSubjectIds, setSelectedSubjectIds] = useState<number[]>([]);
   const [bulkScaleId, setBulkScaleId] = useState<string>('');
   const [passPercentInput, setPassPercentInput] = useState<string>('35');
@@ -780,7 +781,10 @@ const SubjectMaxMarks: React.FC = () => {
       }
       setPassPercentInput(String(detail.pass_percent ?? 35));
       setStep1AdvancedOpen(detail.exams.some((e) => e.grade_scale_id != null));
-      setAdvancedOptionsOpen(
+      const defaultExtraCols =
+        detail.class_name === '9' ||
+        detail.class_name === '10' ||
+        (detail.groups?.length ?? 0) > 0 ||
         detail.subjects.some(
           (s) =>
             s.kind === 'GRADE_ONLY' ||
@@ -788,7 +792,11 @@ const SubjectMaxMarks: React.FC = () => {
             s.counts_in_pass === false ||
             (s.pass_marks !== null && s.pass_marks !== undefined) ||
             Boolean(s.slot_code && s.slot_code.trim())
-        )
+        );
+      setAdvancedOptionsOpen(
+        extraColsByScheme[detail.id] !== undefined
+          ? extraColsByScheme[detail.id]
+          : defaultExtraCols
       );
 
       syncFinalResultStateFromScheme(detail, examTypes);
@@ -1760,6 +1768,7 @@ const SubjectMaxMarks: React.FC = () => {
 
   const handleApplyScaleToSelected = () => {
     if (!activeExamIdNum || selectedSubjectIds.length === 0) return;
+    if (!window.confirm('This applies to all exams of this rulebook')) return;
     const targetScaleId = bulkScaleId === '' ? null : Number(bulkScaleId);
     const selectedSet = new Set(selectedSubjectIds);
     setDraftRowsByExam((prev) => {
@@ -1773,6 +1782,22 @@ const SubjectMaxMarks: React.FC = () => {
     });
     setDirtyByExam((prev) => ({ ...prev, [activeExamIdNum]: true }));
     toast.success(`Applied scale to ${selectedSubjectIds.length} selected subject(s)`);
+  };
+
+  const handleClearNormalSubjectScales = () => {
+    if (!activeExamIdNum) return;
+    if (!window.confirm('This applies to all exams of this rulebook')) return;
+    setDraftRowsByExam((prev) => {
+      const next: Record<number, DraftSubjectRow[]> = {};
+      for (const [exIdStr, rows] of Object.entries(prev)) {
+        next[Number(exIdStr)] = rows.map((r) =>
+          r.kind === 'SCORED' ? { ...r, grade_scale_id: null } : r
+        );
+      }
+      return next;
+    });
+    setDirtyByExam((prev) => ({ ...prev, [activeExamIdNum]: true }));
+    toast.success('Cleared own grade tables of normal subjects');
   };
 
   const handleCreateStdA1ToDScale = async () => {
@@ -2245,7 +2270,7 @@ const SubjectMaxMarks: React.FC = () => {
                 onChange={(e) => setStep1AdvancedOpen(e.target.checked)}
                 className="h-4 w-4 rounded"
               />
-              <span>Advanced options</span>
+              <span>Use a different grade table for an exam</span>
             </label>
           </div>
           <div className="divide-y divide-[#E2E8F0] dark:divide-[#253044]">
@@ -2266,22 +2291,27 @@ const SubjectMaxMarks: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-4">
                     {configured && (
                       <>
-                        <label
-                          title={t('rulebook.show_pass_fail_tooltip')}
-                          className="flex items-center gap-2 text-xs font-medium text-[#475569] dark:text-[#94A3B8] cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={configured.show_pass_fail !== false}
-                            disabled={isReadOnly || saving}
+                        <div className="flex flex-col gap-0.5">
+                          <label
                             title={t('rulebook.show_pass_fail_tooltip')}
-                            onChange={(e) =>
-                              handleToggleExamShowPassFail(et.id, e.target.checked)
-                            }
-                            className="h-4 w-4 rounded"
-                          />
-                          <span>{t('rulebook.show_pass_fail')}</span>
-                        </label>
+                            className="flex items-center gap-2 text-xs font-medium text-[#475569] dark:text-[#94A3B8] cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={configured.show_pass_fail !== false}
+                              disabled={isReadOnly || saving}
+                              title={t('rulebook.show_pass_fail_tooltip')}
+                              onChange={(e) =>
+                                handleToggleExamShowPassFail(et.id, e.target.checked)
+                              }
+                              className="h-4 w-4 rounded"
+                            />
+                            <span>{t('rulebook.show_pass_fail')}</span>
+                          </label>
+                          <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8] pl-6">
+                            Only shows or hides the Pass/Fail column of this exam. Pass marks per subject are in Step 2, extra columns.
+                          </span>
+                        </div>
                         {step1AdvancedOpen && (
                           <div className="flex items-center gap-1.5">
                             <span className="text-[11px] font-semibold text-[#475569] dark:text-[#94A3B8]">
@@ -2325,6 +2355,9 @@ const SubjectMaxMarks: React.FC = () => {
       {/* STEP 2: MAX MARKS */}
       {step === 2 && (
         <div className="rounded-2xl border border-[#E2E8F0] dark:border-[#253044] bg-white dark:bg-[#10151F] p-5 space-y-4">
+          <div className="text-xs text-[#475569] dark:text-[#94A3B8]">
+            Grade tables: the closest wins. Subject table, then exam table, then the Step 4 table. Each is saved separately.
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               {directExams.map((ex) => {
@@ -2614,43 +2647,97 @@ const SubjectMaxMarks: React.FC = () => {
             </div>
           ) : (
             <>
+              {activeSchemeExam && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] dark:border-[#253044] bg-white dark:bg-[#10151F] px-3 py-2">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                    <span>Grade table for this exam (this exam only):</span>
+                    <select
+                      value={activeSchemeExam.grade_scale_id ?? ''}
+                      disabled={isReadOnly || saving}
+                      onChange={(e) =>
+                        handleChangeExamGradeScale(
+                          activeSchemeExam.exam_type_id,
+                          e.target.value ? Number(e.target.value) : null
+                        )
+                      }
+                      className="h-8 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29] text-xs font-normal"
+                    >
+                      <option value="">Same as rulebook table</option>
+                      {percentScales.map((sc) => (
+                        <option key={sc.id} value={sc.id}>
+                          {sc.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {!activeExamShowPassFail && (
+                    <span className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                      Unit tests show only the overall grade, set the table above
+                    </span>
+                  )}
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29] px-3 py-2">
                 <label className="inline-flex items-center gap-2 text-xs font-bold cursor-pointer">
                   <input
                     type="checkbox"
                     checked={advancedOptionsOpen}
-                    onChange={(e) => setAdvancedOptionsOpen(e.target.checked)}
+                    onChange={(e) => {
+                      const nextVal = e.target.checked;
+                      setAdvancedOptionsOpen(nextVal);
+                      if (activeScheme) {
+                        setExtraColsByScheme((prev) => ({
+                          ...prev,
+                          [activeScheme.id]: nextVal,
+                        }));
+                      }
+                    }}
                     className="h-4 w-4 rounded"
                   />
-                  <span>Advanced options</span>
+                  <span>Show extra columns (pass marks, can fail, own grade table, alternate subject)</span>
                 </label>
 
                 {!isReadOnly && advancedOptionsOpen && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-semibold text-[#475569] dark:text-[#94A3B8]">
-                      {selectedSubjectIds.length} selected
+                  activeExamShowPassFail ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-semibold text-[#475569] dark:text-[#94A3B8]">
+                        {selectedSubjectIds.length} selected
+                      </span>
+                      <select
+                        value={bulkScaleId}
+                        onChange={(e) => setBulkScaleId(e.target.value)}
+                        className="h-8 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#253044] bg-white dark:bg-[#0F172A] text-xs"
+                      >
+                        <option value="">Same as rulebook table</option>
+                        {scales.map((sc) => (
+                          <option key={sc.id} value={sc.id}>
+                            {sc.name} ({sc.basis})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={saving || selectedSubjectIds.length === 0}
+                        onClick={handleApplyScaleToSelected}
+                        className="h-8 px-3 rounded-lg border bg-white dark:bg-[#0F172A] text-xs font-bold disabled:opacity-40"
+                      >
+                        Apply scale to selected subjects
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={handleClearNormalSubjectScales}
+                        className="h-8 px-3 rounded-lg border border-amber-300 text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 text-xs font-bold disabled:opacity-40"
+                      >
+                        Clear own tables of normal subjects
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                      Unit tests show only the overall grade, set the table above
                     </span>
-                    <select
-                      value={bulkScaleId}
-                      onChange={(e) => setBulkScaleId(e.target.value)}
-                      className="h-8 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#253044] bg-white dark:bg-[#0F172A] text-xs"
-                    >
-                      <option value="">Same as rulebook scale</option>
-                      {scales.map((sc) => (
-                        <option key={sc.id} value={sc.id}>
-                          {sc.name} ({sc.basis})
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={saving || selectedSubjectIds.length === 0}
-                      onClick={handleApplyScaleToSelected}
-                      className="h-8 px-3 rounded-lg border bg-white dark:bg-[#0F172A] text-xs font-bold disabled:opacity-40"
-                    >
-                      Apply scale to selected subjects
-                    </button>
-                  </div>
+                  )
                 )}
               </div>
 
@@ -2719,7 +2806,8 @@ const SubjectMaxMarks: React.FC = () => {
                         : 7;
                       const isGradeOnly = row.kind === 'GRADE_ONLY';
                       const showOwnScaleDropdown =
-                        isGradeOnly || advancedOptionsOpen || row.grade_scale_id != null;
+                        activeExamShowPassFail &&
+                        (isGradeOnly || advancedOptionsOpen || row.grade_scale_id != null);
 
                       return (
                         <React.Fragment key={row.subject_id}>
@@ -2828,20 +2916,21 @@ const SubjectMaxMarks: React.FC = () => {
                               {showOwnScaleDropdown && (
                                 <div className="space-y-1">
                                   <div className="text-[10px] font-semibold text-[#475569] dark:text-[#94A3B8]">
-                                    Own grade scale {isGradeOnly ? '(required)' : '(optional)'}
+                                    Own grade table of this subject (used in all exams) {isGradeOnly ? '(required)' : '(optional)'}
                                   </div>
                                   <select
                                     value={row.grade_scale_id ?? ''}
                                     disabled={isReadOnly || saving}
-                                    onChange={(e) =>
+                                    onChange={(e) => {
+                                      if (!window.confirm('This applies to all exams of this rulebook')) return;
                                       updateSubjectRuleAcrossExams(row.subject_id, {
                                         grade_scale_id: e.target.value ? Number(e.target.value) : null,
-                                      })
-                                    }
+                                      });
+                                    }}
                                     className="w-full h-8 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#253044] bg-white dark:bg-[#0F172A] text-xs"
                                   >
                                     <option value="">
-                                      {isGradeOnly ? 'Select scale...' : 'Same as rulebook scale'}
+                                      {isGradeOnly ? 'Select scale...' : 'Same as rulebook table'}
                                     </option>
                                     {scales.map((sc) => (
                                       <option key={sc.id} value={sc.id}>
