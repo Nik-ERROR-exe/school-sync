@@ -217,11 +217,9 @@ function TeacherTimetableView({ teacherName }: TeacherViewProps) {
 // ─── Main Timetable Page ────────────────────────────────────────────────────
 export default function Timetable() {
   const { user } = useAuth();
-  const isAdmin = user?.role === 'ADMIN';
-  const isTeacher = user?.role === 'TEACHER';
 
-  // ── Teacher shortcut: render teacher view directly ──
-  if (isTeacher) {
+  // ── Non-admin (plain teacher or delegate): always show personal timetable ──
+  if (user?.role !== 'ADMIN') {
     return <TeacherTimetableView teacherName={user?.name ?? 'Teacher'} />;
   }
 
@@ -229,7 +227,7 @@ export default function Timetable() {
   return <AdminTimetableFlow />;
 }
 
-function AdminTimetableFlow() {
+export function AdminTimetableFlow() {
   const [mode, setMode] = useState<'landing' | 'wizard' | 'grid'>('landing');
   const [schedule, setSchedule] = useState<ApiSlot[]>([]);
   const [hasSavedTimetable, setHasSavedTimetable] = useState(false);

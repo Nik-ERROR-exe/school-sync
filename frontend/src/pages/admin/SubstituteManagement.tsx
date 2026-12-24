@@ -66,7 +66,7 @@ const DAYS_OF_WEEK = [
 
 const SubstituteManagement: React.FC = () => {
   const { t } = useTranslation();
-  const { user } = useAuth();
+  const { can } = useAuth();
 
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [selectedTeacherId, setSelectedTeacherId] = useState<number | ''>('');
@@ -367,7 +367,7 @@ const SubstituteManagement: React.FC = () => {
     });
   }, [historyAssignments, historyStatusFilter, historySearch, teachers]);
 
-  if (user?.role !== 'ADMIN') {
+  if (!can('SUBSTITUTE')) {
     return (
       <div className="flex items-center justify-center p-12 text-slate-500 dark:text-slate-400">
         <div className="text-center p-8 rounded-xl bg-white dark:bg-[#121824] border border-slate-200 dark:border-slate-800 shadow-sm max-w-md">

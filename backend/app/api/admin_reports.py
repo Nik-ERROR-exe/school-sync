@@ -3,7 +3,8 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
-from app.api.deps import require_admin
+from app.api.deps import require_module
+from app.core.modules import ModuleKey
 from app.services.result_service import get_results_by_status
 from app.services.report_service import generate_results_pdf, generate_results_excel
 from app.core.exceptions import ValidationException
@@ -11,7 +12,7 @@ from app.core.exceptions import ValidationException
 router = APIRouter(
     prefix="/admin/reports",
     tags=["Admin - Reports"],
-    dependencies=[Depends(require_admin)]
+    dependencies=[Depends(require_module(ModuleKey.RESULTS_REVIEW))]
 )
 
 @router.get("/results")

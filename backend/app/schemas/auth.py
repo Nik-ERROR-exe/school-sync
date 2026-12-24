@@ -41,6 +41,7 @@ class CurrentUserResponse(BaseModel):
     status: str
     classes_teaching: Optional[List[ClassTeachingInfo]] = None
     stats: Optional[SchoolStats] = None
+    delegated_modules: List[str] = []
 
     class Config:
         from_attributes = True

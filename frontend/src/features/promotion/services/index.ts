@@ -91,10 +91,10 @@ export const PromotionService = {
     }
   },
 
-  promoteStudents: async (previews: PromotionPreview[]): Promise<boolean> => {
+  promoteStudents: async (previews: PromotionPreview[], confirm?: string): Promise<boolean> => {
     try {
       // Try to use backend API first
-      const result = await promotionApi.executePromotion();
+      const result = await promotionApi.executePromotion(confirm);
       console.log('Promotion result:', result);
       return true;
     } catch (error) {

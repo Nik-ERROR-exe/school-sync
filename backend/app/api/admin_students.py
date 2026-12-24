@@ -8,7 +8,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List, Optional
 from app.database import get_db
-from app.api.deps import require_admin
+from app.api.deps import require_module
+from app.core.modules import ModuleKey
 from app.models.teacher import Teacher
 from app.models.student import Student
 from app.models.school_class import SchoolClass
@@ -43,7 +44,7 @@ def _clean_cell(v) -> str:
 async def list_students(
     class_id: Optional[int] = None,
     search: Optional[str] = None,
-    current_admin: Teacher = Depends(require_admin),
+    current_user: Teacher = Depends(require_module(ModuleKey.STUDENTS)),
     db: AsyncSession = Depends(get_db),
 ):
     """List students filtered by class or search query asynchronously."""
@@ -62,7 +63,7 @@ async def list_students(
 @router.post("/", response_model=StudentResponse, status_code=status.HTTP_201_CREATED)
 async def create_student(
     data: StudentCreate,
-    current_admin: Teacher = Depends(require_admin),
+    current_user: Teacher = Depends(require_module(ModuleKey.STUDENTS)),
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new student record asynchronously."""
@@ -94,7 +95,7 @@ async def create_student(
 async def bulk_upload_students(
     file: UploadFile = File(...),
     default_class_id: Optional[int] = Form(None),
-    current_admin: Teacher = Depends(require_admin),
+    current_user: Teacher = Depends(require_module(ModuleKey.STUDENTS)),
     db: AsyncSession = Depends(get_db),
 ):
     """Upload and parse Excel/CSV student list asynchronously."""
@@ -253,7 +254,9 @@ async def bulk_upload_students(
 
 
 @router.get("/template")
-async def download_student_template(current_admin: Teacher = Depends(require_admin)):
+async def download_student_template(
+    current_user: Teacher = Depends(require_module(ModuleKey.STUDENTS)),
+):
     """Generate and download the student Excel upload template."""
     data = await asyncio.to_thread(generate_student_template)
     return StreamingResponse(
@@ -269,7 +272,7 @@ async def download_student_template(current_admin: Teacher = Depends(require_adm
 async def update_student(
     id: int,
     data: StudentUpdate,
-    current_admin: Teacher = Depends(require_admin),
+    current_user: Teacher = Depends(require_module(ModuleKey.STUDENTS)),
     db: AsyncSession = Depends(get_db),
 ):
     """Update student record asynchronously."""
@@ -324,7 +327,7 @@ async def update_student(
 @router.delete("/{id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_student(
     id: int,
-    current_admin: Teacher = Depends(require_admin),
+    current_user: Teacher = Depends(require_module(ModuleKey.STUDENTS)),
     db: AsyncSession = Depends(get_db),
 ):
     """Delete student record asynchronously."""

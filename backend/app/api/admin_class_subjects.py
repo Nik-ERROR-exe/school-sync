@@ -3,7 +3,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from typing import List
 from app.database import get_db
-from app.api.deps import require_admin
+from app.api.deps import require_module
+from app.core.modules import ModuleKey
 from app.models.teacher import Teacher
 from app.models.teacher_class_subject import TeacherClassSubject
 from app.models.school_class import SchoolClass
@@ -18,7 +19,7 @@ router = APIRouter(prefix="/admin/class-subjects", tags=["Admin - Class Subjects
 @router.get("/class/{class_id}", response_model=List[TeacherClassSubjectResponse])
 async def get_class_subjects(
     class_id: int,
-    current_admin: Teacher = Depends(require_admin),
+    current_user: Teacher = Depends(require_module(ModuleKey.SUBJECTS)),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = (
@@ -49,7 +50,7 @@ async def get_class_subjects(
 @router.post("/", response_model=List[TeacherClassSubjectResponse], status_code=status.HTTP_201_CREATED)
 async def assign_teacher_class_subject(
     data: TeacherClassSubjectBatchCreate,
-    current_admin: Teacher = Depends(require_admin),
+    current_user: Teacher = Depends(require_module(ModuleKey.SUBJECTS)),
     db: AsyncSession = Depends(get_db),
 ):
     # Assignments are managed via /admin/teachers/{id}/class-subjects.

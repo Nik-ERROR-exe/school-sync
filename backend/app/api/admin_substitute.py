@@ -3,7 +3,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import date as pydate
 from typing import List
 from app.database import get_db
-from app.api.deps import require_admin
+from app.api.deps import require_module
+from app.core.modules import ModuleKey
 from app.core.date_utils import int_to_day
 from app.schemas.substitute import (
     SubstituteAssignRequest,
@@ -31,7 +32,7 @@ from app.core.exceptions import ValidationException
 router = APIRouter(
     prefix="/admin/substitute",
     tags=["Admin - Substitute Management"],
-    dependencies=[Depends(require_admin)]
+    dependencies=[Depends(require_module(ModuleKey.SUBSTITUTE))]
 )
 
 

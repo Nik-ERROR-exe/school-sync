@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAuth } from '../context/AuthContext';
 import { PromotionService } from '../features/promotion/services';
 import { PromotionPreview } from '../features/promotion/types';
 import { toast } from 'react-hot-toast';
@@ -20,11 +21,14 @@ import { sortClasses } from '../utils/classSorter';
 
 const Promotion: React.FC = () => {
   const { t } = useTranslation();
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'ADMIN';
 
   const [previews, setPreviews] = useState<PromotionPreview[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [showModal, setShowModal] = useState(false);
+  const [confirmText, setConfirmText] = useState('');
   const [isPromoting, setIsPromoting] = useState(false);
 
   const loadData = async () => {
@@ -64,14 +68,22 @@ const Promotion: React.FC = () => {
   }, [previews, search]);
 
   const handlePromote = async () => {
+    if (!isAdmin && confirmText.trim() !== 'PROMOTE') {
+      toast.error(t('promotion_extra.confirm_type_error') || 'Please type PROMOTE to confirm.');
+      return;
+    }
     setIsPromoting(true);
     const toastId = toast.loading('Promoting students...');
     try {
-      const success = await PromotionService.promoteStudents(previews);
+      const success = await PromotionService.promoteStudents(
+        previews,
+        isAdmin ? undefined : confirmText.trim()
+      );
       if (success) {
         toast.dismiss(toastId);
         toast.success(t('promotion.success_toast') || 'Students successfully promoted!');
         setShowModal(false);
+        setConfirmText('');
         await loadData();
       } else {
         toast.dismiss(toastId);
@@ -307,11 +319,29 @@ const Promotion: React.FC = () => {
               </p>
             </div>
 
+            {!isAdmin && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                  {t('promotion_extra.confirm_type_label') || 'Type PROMOTE to confirm'}
+                </label>
+                <input
+                  type="text"
+                  value={confirmText}
+                  onChange={(e) => setConfirmText(e.target.value)}
+                  placeholder="PROMOTE"
+                  className="w-full rounded-xl border border-[#E2E8F0] dark:border-[#253044] bg-white dark:bg-[#161D29] px-3 py-2 text-xs font-mono text-[#0F172A] dark:text-[#F8FAFC] focus:outline-none focus:ring-2 focus:ring-[#1769FF]"
+                />
+              </div>
+            )}
+
             {/* Actions */}
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setShowModal(false)}
+                onClick={() => {
+                  setShowModal(false);
+                  setConfirmText('');
+                }}
                 disabled={isPromoting}
                 className="px-4 py-2 rounded-xl border border-[#E2E8F0] dark:border-[#253044] text-xs font-semibold text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F8FAFC] cursor-pointer"
               >
@@ -320,7 +350,7 @@ const Promotion: React.FC = () => {
               <button
                 type="button"
                 onClick={handlePromote}
-                disabled={isPromoting}
+                disabled={isPromoting || (!isAdmin && confirmText.trim() !== 'PROMOTE')}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#1769FF] hover:bg-[#0F5AE6] dark:bg-[#3B82F6] dark:hover:bg-[#2563EB] cursor-pointer disabled:opacity-50"
               >
                 {isPromoting ? (

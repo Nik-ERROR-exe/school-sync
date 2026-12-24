@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import require_admin
+from app.api.deps import get_current_user, require_admin
 from app.core.date_utils import get_current_academic_year
 from app.main import app
 from app.models.exam_type import ExamType
@@ -443,6 +443,7 @@ async def test_scheme_loader_and_api_excel_export_parity(
     eng_ov = compute_exam_overall([eng_s1, eng_s2], ExamOverallConfig(grade_scale=TEST_7_TIER_SCALE))
 
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         api_res = await async_client.get(f"/api/v1/admin/results/class/{klass.id}/exam/{exam.id}")
         assert api_res.status_code == 200, api_res.text
@@ -475,6 +476,7 @@ async def test_scheme_loader_and_api_excel_export_parity(
         assert ws.cell(row=5, column=max_col).value == eng_ov.result_status
     finally:
         app.dependency_overrides.pop(require_admin, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 def test_absolute_pass_marks_and_counts_in_pass_false():

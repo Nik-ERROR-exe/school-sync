@@ -252,4 +252,4 @@ async def test_non_admin_cannot_assign_class_teacher(db: AsyncSession):
         json={"teacher_id": teacher.id},
     )
     assert res.status_code == 403, res.text
-    assert res.json()["detail"] == "Admin access required"
+    assert res.json()["detail"] == "Module not delegated to you"

@@ -30,16 +30,27 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Response interceptor: handle 401 Unauthorized (token expired / invalid)
+// Response interceptor: handle 401 Unauthorized and 403 Forbidden on management APIs
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
+    const status = error.response?.status;
+    if (status === 401) {
       // Clear token and redirect to login
       localStorage.removeItem('access_token');
       localStorage.removeItem('user_data');
       if (window.location.pathname !== '/login') {
         window.location.href = '/login';
+      }
+    } else if (status === 403) {
+      const url: string = error.config?.url || '';
+      if (url.includes('/admin/')) {
+        const detail = error.response?.data?.detail;
+        window.dispatchEvent(
+          new CustomEvent('auth:forbidden', {
+            detail: typeof detail === 'string' ? detail : 'Access denied',
+          })
+        );
       }
     }
     return Promise.reject(error);

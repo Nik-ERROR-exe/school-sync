@@ -1,13 +1,13 @@
-import { createRootRoute, createRoute, createRouter, Outlet, useNavigate, useLocation } from '@tanstack/react-router';
+import { createRootRoute, createRoute, createRouter, Outlet, redirect, useNavigate, useLocation } from '@tanstack/react-router';
 import React, { useEffect } from 'react';
-import { useAuth } from './context/AuthContext';
+import { getAuthSnapshot, useAuth, type ModuleKey } from './context/AuthContext';
 import Sidebar from './components/Sidebar';
 import Navbar from './components/Navbar';
 import { useKeepAlive } from './hooks/useKeepAlive';
 import Login from './pages/Login';
 import DashboardHome from './pages/DashboardHome';
 import Results from './pages/Results';
-import Timetable from './pages/Timetable';
+import Timetable, { AdminTimetableFlow } from './pages/Timetable';
 import Substitute from './pages/Substitute';
 import SubstituteManagement from './pages/admin/SubstituteManagement';
 import Students from './pages/admin/Students';
@@ -19,6 +19,7 @@ import ClassManagement from './pages/admin/ClassManagement';
 import ClassTeacherAssignment from './pages/admin/ClassTeacherAssignment';
 import ClassSubjectMapping from './pages/admin/ClassSubjectMapping';
 import SubjectMaxMarks from './pages/admin/SubjectMaxMarks';
+import TaskDelegations from './pages/admin/TaskDelegations';
 import Profile from './pages/teacher/Profile';
 import ResultsEntry from './pages/teacher/ResultsEntry'; // Teacher's result entry page
 import ResultErrorBoundary from './components/ResultErrorBoundary';
@@ -125,10 +126,25 @@ const dashboardHomeRoute = createRoute({
   component: DashboardHome,
 });
 
+const requireModuleGuard = (moduleKey: ModuleKey) => () => {
+  const { user, can } = getAuthSnapshot();
+  if (user && !can(moduleKey)) {
+    throw redirect({ to: '/dashboard' });
+  }
+};
+
+const requireAdminOnlyGuard = () => {
+  const { user } = getAuthSnapshot();
+  if (user && user.role !== 'ADMIN') {
+    throw redirect({ to: '/dashboard' });
+  }
+};
+
 // ADMIN: Results Review (uses the existing Results component - rename later if needed)
 const resultsRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/admin/results',
+  beforeLoad: requireModuleGuard('RESULTS_REVIEW'),
   component: ResultsPage, // This should be the Admin Results Review page
 });
 
@@ -145,6 +161,13 @@ const timetableRoute = createRoute({
   component: Timetable,
 });
 
+const timetableManageRoute = createRoute({
+  getParentRoute: () => dashboardLayoutRoute,
+  path: '/timetable/manage',
+  beforeLoad: requireModuleGuard('TIMETABLE'),
+  component: AdminTimetableFlow,
+});
+
 const substituteRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/substitute',
@@ -154,6 +177,7 @@ const substituteRoute = createRoute({
 const substituteManagementRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/admin/substitute',
+  beforeLoad: requireModuleGuard('SUBSTITUTE'),
   component: SubstituteManagement,
 });
 
@@ -167,36 +191,42 @@ const teacherSubstituteRoute = createRoute({
 const studentsRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/admin/students',
+  beforeLoad: requireModuleGuard('STUDENTS'),
   component: Students,
 });
 
 const promotionRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/promotion',
+  beforeLoad: requireModuleGuard('PROMOTION'),
   component: Promotion,
 });
 
 const pendingTeachersRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/admin/teachers/pending',
+  beforeLoad: requireModuleGuard('TEACHERS'),
   component: PendingTeachers,
 });
 
 const allTeachersRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/admin/teachers',
+  beforeLoad: requireModuleGuard('TEACHERS'),
   component: AllTeachers,
 });
 
 const classManagementRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/admin/class-management',
+  beforeLoad: requireModuleGuard('CLASSES'),
   component: ClassManagement,
 });
 
 const classTeacherAssignmentRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/admin/class-teacher-assignment',
+  beforeLoad: requireModuleGuard('CLASS_TEACHERS'),
   component: ClassTeacherAssignment,
 });
 
@@ -209,19 +239,29 @@ const teacherProfileRoute = createRoute({
 const classSubjectMappingRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/admin/class-subject-mapping',
+  beforeLoad: requireModuleGuard('SUBJECTS'),
   component: ClassSubjectMapping,
 });
 
 const subjectMaxMarksRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/admin/subject-max-marks',
+  beforeLoad: requireModuleGuard('RULEBOOKS'),
   component: SubjectMaxMarksPage,
 });
 
 const resultSchemesRoute = createRoute({
   getParentRoute: () => dashboardLayoutRoute,
   path: '/admin/result-schemes',
+  beforeLoad: requireModuleGuard('RULEBOOKS'),
   component: SubjectMaxMarksPage,
+});
+
+const taskDelegationsRoute = createRoute({
+  getParentRoute: () => dashboardLayoutRoute,
+  path: '/admin/delegations',
+  beforeLoad: requireAdminOnlyGuard,
+  component: TaskDelegations,
 });
 
 // Build route tree
@@ -234,6 +274,7 @@ const routeTree = rootRoute.addChildren([
     resultsRoute,              // Admin: /admin/results
     resultsEntryRoute,         // Teacher: /teacher/results-entry
     timetableRoute,
+    timetableManageRoute,
     substituteRoute,
     substituteManagementRoute,
     teacherSubstituteRoute,
@@ -247,6 +288,7 @@ const routeTree = rootRoute.addChildren([
     classSubjectMappingRoute,
     subjectMaxMarksRoute,
     resultSchemesRoute,
+    taskDelegationsRoute,
   ]),
 ]);
 

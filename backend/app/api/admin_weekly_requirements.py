@@ -5,7 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from typing import List
 from app.database import get_db
-from app.api.deps import require_admin
+from app.api.deps import require_module
+from app.core.modules import ModuleKey
 from app.schemas.weekly_requirement import (
     WeeklyRequirementCreate,
     WeeklyRequirementUpdate,
@@ -20,7 +21,7 @@ from app.core.exceptions import ResourceNotFoundException, ConflictException, Va
 router = APIRouter(
     prefix="/admin/weekly-requirements",
     tags=["Admin - Weekly Requirements"],
-    dependencies=[Depends(require_admin)]
+    dependencies=[Depends(require_module(ModuleKey.TIMETABLE))]
 )
 
 
