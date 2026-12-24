@@ -403,3 +403,285 @@ async def test_validation_warns_when_marks_scale_subject_differs_across_exams(as
         ), f"Expected marks-scale mismatch warning, got: {warnings}"
     finally:
         app.dependency_overrides.pop(require_admin, None)
+
+
+@pytest.mark.asyncio
+async def test_step4_and_exam_scale_updates_do_not_change_subject_scales(async_client, db: AsyncSession):
+    admin = await _seed_admin(db, "iso")
+    await _assign_std_subjects(
+        db,
+        "1",
+        [
+            ("MAR", "Marathi"),
+            ("ENG", "English"),
+            ("MATH", "Mathematics"),
+            ("KALAA", "Kalaa"),
+            ("KARY", "Karyanubhav"),
+            ("SHAR", "Sharirik Shikshan"),
+        ],
+    )
+    acad_year = get_current_academic_year()
+    app.dependency_overrides[require_admin] = lambda: admin
+    try:
+        qs = await async_client.post(
+            "/api/v1/admin/result-schemes/quick-setup",
+            json={"class_name": "1", "academic_year": acad_year},
+        )
+        assert qs.status_code == 201, qs.text
+        d1 = qs.json()
+
+        # Create two extra percent scales: one for a subject, one for Step 4 / Exam
+        gs_subj = (
+            await async_client.post(
+                "/api/v1/admin/grading-scales/",
+                json={
+                    "name": "Custom Subj Percent",
+                    "basis": "PERCENT",
+                    "bands": [
+                        {"min_value": 50, "grade": "A", "remark": "Good", "is_fail": False},
+                        {"min_value": 0, "grade": "B", "remark": "Pass", "is_fail": False},
+                    ],
+                },
+            )
+        ).json()
+        gs_other = (
+            await async_client.post(
+                "/api/v1/admin/grading-scales/",
+                json={
+                    "name": "Other Overall Percent",
+                    "basis": "PERCENT",
+                    "bands": [
+                        {"min_value": 60, "grade": "A", "remark": "Good", "is_fail": False},
+                        {"min_value": 0, "grade": "C", "remark": "Pass", "is_fail": False},
+                    ],
+                },
+            )
+        ).json()
+
+        # Assign gs_subj to first subject only
+        first_sid = d1["subjects"][0]["subject_id"]
+        put_subj = await async_client.put(
+            f"/api/v1/admin/result-schemes/{d1['id']}/subjects",
+            json={
+                "subjects": [
+                    {
+                        "subject_id": s["subject_id"],
+                        "kind": s["kind"],
+                        "counts_in_total": s["counts_in_total"],
+                        "counts_in_pass": s["counts_in_pass"],
+                        "pass_marks": s["pass_marks"],
+                        "slot_code": s["slot_code"],
+                        "display_order": s["display_order"],
+                        "grade_scale_id": gs_subj["id"] if s["subject_id"] == first_sid else None,
+                    }
+                    for s in d1["subjects"]
+                ]
+            },
+        )
+        assert put_subj.status_code == 200, put_subj.text
+
+        # Step 4: update overall_scale_id and pass_percent -> subject scales must remain untouched
+        put_step4 = await async_client.put(
+            f"/api/v1/admin/result-schemes/{d1['id']}",
+            json={"overall_scale_id": gs_other["id"], "pass_percent": 40},
+        )
+        assert put_step4.status_code == 200, put_step4.text
+        after_step4 = put_step4.json()
+        assert after_step4["overall_scale_id"] == gs_other["id"]
+        for s in after_step4["subjects"]:
+            expected = gs_subj["id"] if s["subject_id"] == first_sid else None
+            assert s["grade_scale_id"] == expected
+
+        # Step 1 / Step 2 exam control: update exam grade_scale_id -> subject scales must remain untouched
+        exams_payload = [
+            {
+                "exam_type_id": e["exam_type_id"],
+                "kind": e["kind"],
+                "display_order": e["display_order"],
+                "method": e.get("method"),
+                "normalize_to": e.get("normalize_to"),
+                "best_of_n": e.get("best_of_n"),
+                "subject_round_decimals": e.get("subject_round_decimals"),
+                "subject_round_mode": e.get("subject_round_mode"),
+                "is_final": e.get("is_final", False),
+                "show_pass_fail": e.get("show_pass_fail", True),
+                "grade_scale_id": gs_other["id"] if idx == 0 else e.get("grade_scale_id"),
+                "sources": [
+                    {
+                        "source_exam_type_id": src["source_exam_type_id"],
+                        "weight": src.get("weight"),
+                    }
+                    for src in e.get("sources", [])
+                ],
+            }
+            for idx, e in enumerate(after_step4["exams"])
+        ]
+        put_exams = await async_client.put(
+            f"/api/v1/admin/result-schemes/{d1['id']}/exams",
+            json={"exams": exams_payload},
+        )
+        assert put_exams.status_code == 200, put_exams.text
+        after_exams = put_exams.json()
+        for s in after_exams["subjects"]:
+            expected = gs_subj["id"] if s["subject_id"] == first_sid else None
+            assert s["grade_scale_id"] == expected
+
+        # Validation should warn about SCORED subject having its own PERCENT table differing from overall_scale_id
+        val_res = await async_client.post(f"/api/v1/admin/result-schemes/{d1['id']}/validate")
+        assert val_res.status_code == 200, val_res.text
+        warnings = val_res.json()["warnings"]
+        assert any(
+            "own percent grade table" in w and "probably unintended" in w
+            for w in warnings
+        ), f"Expected scored percent-scale warning, got: {warnings}"
+    finally:
+        app.dependency_overrides.pop(require_admin, None)
+
+
+@pytest.mark.asyncio
+async def test_std9_unit_exam_scale_keeps_scored_subject_scales_null_and_sem1_unchanged(async_client, db: AsyncSession):
+    invalidate_active_scheme_cache(db)
+    admin = await _seed_admin(db, "STD9_REG")
+    cls9, subjs = await _assign_std_subjects(
+        db,
+        "9",
+        [
+            ("MAR", "Marathi"),
+            ("HIN", "Hindi"),
+            ("ENG", "English"),
+            ("MATH1", "Maths-1"),
+            ("MATH2", "Maths-2"),
+            ("SCI1", "Science-1"),
+            ("SCI2", "Science-2"),
+            ("HIST", "History"),
+            ("GEOG", "Geography"),
+            ("WS", "W.S."),
+            ("RSP", "R.S.P"),
+            ("PE", "P.E"),
+        ],
+    )
+    stu = Student(roll_no="1", name="Std9 Reg Roll 1", class_id=cls9.id)
+    db.add(stu)
+    await db.commit()
+
+    acad_year = get_current_academic_year()
+    app.dependency_overrides[require_admin] = lambda: admin
+    try:
+        qs = await async_client.post(
+            "/api/v1/admin/result-schemes/quick-setup",
+            json={"class_name": "9", "academic_year": acad_year},
+        )
+        assert qs.status_code == 201, qs.text
+        d9 = qs.json()
+
+        ets = {et.name: et.id for et in (await db.scalars(select(ExamType))).all()}
+        scales = (await async_client.get("/api/v1/admin/grading-scales/")).json()
+        unit_scale = next(sc for sc in scales if sc["name"] == "STD_9_10_UNIT")
+
+        # Explicitly set STD_9_10_UNIT on Unit Test 1 and Unit Test 2 through the exams API
+        ut_ids = {ets["Unit Test 1"], ets["Unit Test 2"]}
+        exams_payload = [
+            {
+                "exam_type_id": e["exam_type_id"],
+                "kind": e["kind"],
+                "display_order": e["display_order"],
+                "method": e.get("method"),
+                "normalize_to": e.get("normalize_to"),
+                "best_of_n": e.get("best_of_n"),
+                "subject_round_decimals": e.get("subject_round_decimals"),
+                "subject_round_mode": e.get("subject_round_mode"),
+                "is_final": e.get("is_final", False),
+                "show_pass_fail": e.get("show_pass_fail", True),
+                "grade_scale_id": unit_scale["id"] if e["exam_type_id"] in ut_ids else e.get("grade_scale_id"),
+                "sources": [
+                    {
+                        "source_exam_type_id": src["source_exam_type_id"],
+                        "weight": src.get("weight"),
+                    }
+                    for src in e.get("sources", [])
+                ],
+            }
+            for e in d9["exams"]
+        ]
+        put_exams = await async_client.put(
+            f"/api/v1/admin/result-schemes/{d9['id']}/exams",
+            json={"exams": exams_payload},
+        )
+        assert put_exams.status_code == 200, put_exams.text
+        updated = put_exams.json()
+
+        # Every SCORED subject must still have grade_scale_id = None; GRADE_ONLY (WS, RSP, PE) keep their own scales
+        for s in updated["subjects"]:
+            if s["kind"] == "SCORED":
+                assert s["grade_scale_id"] is None
+            else:
+                assert s["grade_scale_id"] is not None
+
+        act = await async_client.post(f"/api/v1/admin/result-schemes/{d9['id']}/activate")
+        assert act.status_code == 200, act.text
+
+        # Unit Test 1: 89 of 180 (49.44%) -> grade C (STD_9_10_UNIT has C at 49)
+        for code, val in [
+            ("MAR", 10), ("HIN", 10), ("ENG", 10),
+            ("MATH1", 10), ("MATH2", 10),
+            ("SCI1", 10), ("SCI2", 10),
+            ("HIST", 10), ("GEOG", 9),
+        ]:
+            r = await async_client.patch(
+                "/api/v1/admin/results/cell",
+                json={
+                    "student_id": stu.id,
+                    "subject_id": subjs[code].id,
+                    "exam_type_id": ets["Unit Test 1"],
+                    "component_code": "TOTAL",
+                    "marks_obtained": val,
+                    "mark_status": "ENTERED",
+                },
+            )
+            assert r.status_code == 200, r.text
+
+        ut_grid = (
+            await async_client.get(f"/api/v1/admin/results/class/{cls9.id}/exam/{ets['Unit Test 1']}")
+        ).json()
+        assert ut_grid["students"][0]["total_obtained"] == 89.0
+        assert ut_grid["students"][0]["total_max"] == 180.0
+        assert ut_grid["students"][0]["percentage"] == 49.44
+        assert ut_grid["students"][0]["grade"] == "C"
+
+        # Semester 1: 296 of 600 (49.33%) -> overall grade D (STD_9 has C at 50), Marathi 49 -> D, Hindi 50 -> C
+        sem_parts = [
+            ("MAR", "ORAL", 10), ("MAR", "WRITTEN", 39),
+            ("HIN", "ORAL", 10), ("HIN", "WRITTEN", 40),
+            ("ENG", "ORAL", 10), ("ENG", "WRITTEN", 39),
+            ("MATH1", "ORAL", 10), ("MATH1", "MATHS_I", 20), ("MATH2", "MATHS_II", 20),
+            ("SCI1", "ORAL", 10), ("SCI1", "SCI_I", 20), ("SCI2", "SCI_II", 20),
+            ("HIST", "ORAL_HIST", 5), ("HIST", "HISTORY", 20),
+            ("GEOG", "ORAL_GEO", 4), ("GEOG", "GEOGRAPHY", 19),
+        ]
+        for code, comp_code, val in sem_parts:
+            r = await async_client.patch(
+                "/api/v1/admin/results/cell",
+                json={
+                    "student_id": stu.id,
+                    "subject_id": subjs[code].id,
+                    "exam_type_id": ets["Semester 1"],
+                    "component_code": comp_code,
+                    "marks_obtained": val,
+                    "mark_status": "ENTERED",
+                },
+            )
+            assert r.status_code == 200, r.text
+
+        sem_grid = (
+            await async_client.get(f"/api/v1/admin/results/class/{cls9.id}/exam/{ets['Semester 1']}")
+        ).json()
+        stu_row = sem_grid["students"][0]
+        assert stu_row["total_obtained"] == 296.0
+        assert stu_row["total_max"] == 600.0
+        assert stu_row["percentage"] == 49.33
+        assert stu_row["grade"] == "D"
+        subj_by_id = {sr["subject_id"]: sr for sr in stu_row["subjects"]}
+        assert subj_by_id[subjs["MAR"].id]["grade"] == "D"
+        assert subj_by_id[subjs["HIN"].id]["grade"] == "C"
+    finally:
+        app.dependency_overrides.pop(require_admin, None)
