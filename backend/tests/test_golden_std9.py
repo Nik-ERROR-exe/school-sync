@@ -196,6 +196,7 @@ async def test_std9_annual_rulebook_computation(db: AsyncSession):
                 class_id=klass.id,
                 marks_obtained=Decimal(val),
                 total_marks=Decimal("100"),
+                academic_year="2025-26",
                 status="approved",
                 submitted_by_id=teacher.id,
             )

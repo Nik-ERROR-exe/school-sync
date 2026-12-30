@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.main import app
-from app.api.deps import require_admin
+from app.api.deps import get_current_user, require_admin
 from app.models.exam_type import ExamType
 from app.models.school_class import SchoolClass, class_subjects
 from app.models.student import Student
@@ -23,6 +23,7 @@ async def _seed_admin(db: AsyncSession, tag: str) -> Teacher:
         email=f"admin_{tag}@school.local",
         password_hash="x" * 60,
         role="ADMIN",
+        status="ACTIVE",
     )
     db.add(admin)
     await db.flush()
@@ -115,6 +116,7 @@ async def test_std9_annual_averages_partial_source_and_excel_matches_layout(asyn
 
     acad_year = get_current_academic_year()
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         qs = await async_client.post(
             "/api/v1/admin/result-schemes/quick-setup",
@@ -252,6 +254,7 @@ async def test_std9_annual_averages_partial_source_and_excel_matches_layout(asyn
                 assert ws.cell(row=6, column=4).value == "-"
     finally:
         app.dependency_overrides.pop(require_admin, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 @pytest.mark.asyncio
@@ -282,6 +285,7 @@ async def test_std6_annual_is_semester2_alias_and_excel_identical(async_client, 
 
     acad_year = get_current_academic_year()
     app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     try:
         # Before rulebook exists, Annual returns not_configured_message
         unconf = (
@@ -339,6 +343,7 @@ async def test_std6_annual_is_semester2_alias_and_excel_identical(async_client, 
         assert ann_rows == sem2_rows
     finally:
         app.dependency_overrides.pop(require_admin, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 @pytest.mark.asyncio
@@ -352,3 +357,256 @@ async def test_golden_ix_2025_26_final_excel(async_client, db: AsyncSession):
         ("9B", 36),
     }
     assert len(EXPECTED_OVERRIDES) == 3
+
+
+@pytest.mark.asyncio
+async def test_layout_and_excel_show_grade_rules_and_copy(async_client, db: AsyncSession):
+    invalidate_active_scheme_cache(db)
+    admin = await _seed_admin(db, "sg_rules")
+    cls1, _ = await _assign_std_subjects(
+        db,
+        "1",
+        [
+            ("MAR", "Marathi"),
+            ("ENG", "English"),
+            ("MATH", "Mathematics"),
+            ("KALAA", "Kalaa"),
+            ("KARY", "Karyanubhav"),
+            ("SHAR", "Sharirik Shikshan"),
+        ],
+    )
+    cls9, _ = await _assign_std_subjects(
+        db,
+        "9",
+        [
+            ("MAR", "Marathi"),
+            ("HIN", "Hindi"),
+            ("ENG", "English"),
+            ("MATH1", "Maths-1"),
+            ("MATH2", "Maths-2"),
+            ("SCI1", "Science-1"),
+            ("SCI2", "Science-2"),
+            ("HIST", "History"),
+            ("GEOG", "Geography"),
+            ("WS", "W.S."),
+            ("RSP", "R.S.P"),
+            ("PE", "P.E"),
+        ],
+    )
+    await db.commit()
+
+    acad_year = get_current_academic_year()
+    app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
+    try:
+        # Std 1 quick setup + activate
+        qs1 = await async_client.post(
+            "/api/v1/admin/result-schemes/quick-setup",
+            json={"class_name": "1", "academic_year": acad_year},
+        )
+        assert qs1.status_code == 201, qs1.text
+        d1 = qs1.json()
+        assert all(s["show_grade"] is True for s in d1["subjects"])
+        assert (await async_client.post(f"/api/v1/admin/result-schemes/{d1['id']}/activate")).status_code == 200
+
+        # Std 9 quick setup + copy check + activate
+        qs9 = await async_client.post(
+            "/api/v1/admin/result-schemes/quick-setup",
+            json={"class_name": "9", "academic_year": acad_year},
+        )
+        assert qs9.status_code == 201, qs9.text
+        d9 = qs9.json()
+        for s in d9["subjects"]:
+            if s["kind"] == "GRADE_ONLY":
+                assert s["show_grade"] is True
+            else:
+                assert s["show_grade"] is False
+
+        # Copy Std 9 rulebook and verify show_grade is preserved
+        cp9 = await async_client.post(
+            f"/api/v1/admin/result-schemes/{d9['id']}/copy",
+            json={"target_academic_year": "2027-28"},
+        )
+        assert cp9.status_code == 201, cp9.text
+        for s in cp9.json()["subjects"]:
+            if s["kind"] == "GRADE_ONLY":
+                assert s["show_grade"] is True
+            else:
+                assert s["show_grade"] is False
+
+        assert (await async_client.post(f"/api/v1/admin/result-schemes/{d9['id']}/activate")).status_code == 200
+
+        ets = {et.name: et.id for et in (await db.scalars(select(ExamType))).all()}
+
+        # 1) Std 1 Semester 1: Grade column for EVERY subject, no per-subject status, Excel matches layout
+        g1_sem = (
+            await async_client.get(f"/api/v1/admin/results/class/{cls1.id}/exam/{ets['Semester 1']}")
+        ).json()
+        for grp in g1_sem["layout"]["column_groups"]:
+            if grp["kind"] == "subject":
+                labels = [sc["label"] for sc in grp["sub_columns"]]
+                assert "Grade" in labels
+                assert "Result" not in labels
+        xl1_sem = await async_client.get(
+            f"/api/v1/admin/results/export?class_id={cls1.id}&exam_type_id={ets['Semester 1']}&format=excel"
+        )
+        assert xl1_sem.status_code == 200
+        assert _extract_excel_headers(xl1_sem.content, has_member_groups=False) == _flatten_layout_headers(
+            g1_sem["layout"]
+        )
+
+        # 2) Std 1 Unit Test 1: NO subject grades, Excel matches layout
+        g1_ut = (
+            await async_client.get(f"/api/v1/admin/results/class/{cls1.id}/exam/{ets['Unit Test 1']}")
+        ).json()
+        for grp in g1_ut["layout"]["column_groups"]:
+            if grp["kind"] in ("subject", "grade_only"):
+                labels = [sc["label"] for sc in grp["sub_columns"]]
+                assert "Grade" not in labels
+                assert "Result" not in labels
+        xl1_ut = await async_client.get(
+            f"/api/v1/admin/results/export?class_id={cls1.id}&exam_type_id={ets['Unit Test 1']}&format=excel"
+        )
+        assert xl1_ut.status_code == 200
+        assert _extract_excel_headers(xl1_ut.content, has_member_groups=False) == _flatten_layout_headers(
+            g1_ut["layout"]
+        )
+
+        # 3) Std 9 Semester 1: no status or grade on Marathi, groups, or group members; Grade on W.S., R.S.P., P.E.; Excel matches layout
+        g9_sem = (
+            await async_client.get(f"/api/v1/admin/results/class/{cls9.id}/exam/{ets['Semester 1']}")
+        ).json()
+        for grp in g9_sem["layout"]["column_groups"]:
+            labels = [sc["label"] for sc in grp["sub_columns"]]
+            if grp["kind"] in ("subject", "group"):
+                assert "Grade" not in labels
+                assert "Result" not in labels
+            elif grp["kind"] == "grade_only":
+                assert "Grade" in labels
+                assert "Result" not in labels
+        xl9_sem = await async_client.get(
+            f"/api/v1/admin/results/export?class_id={cls9.id}&exam_type_id={ets['Semester 1']}&format=excel"
+        )
+        assert xl9_sem.status_code == 200
+        assert _extract_excel_headers(xl9_sem.content, has_member_groups=True) == _flatten_layout_headers(
+            g9_sem["layout"]
+        )
+
+        # 4) Std 9 Annual: grades ONLY on grade-only subjects, Excel matches layout
+        g9_ann = (
+            await async_client.get(f"/api/v1/admin/results/class/{cls9.id}/exam/{ets['Annual']}")
+        ).json()
+        for grp in g9_ann["layout"]["column_groups"]:
+            labels = [sc["label"] for sc in grp["sub_columns"]]
+            if grp["kind"] in ("subject", "group"):
+                assert "Grade" not in labels
+                assert "Result" not in labels
+            elif grp["kind"] == "grade_only":
+                assert "Grade" in labels
+                assert "Result" not in labels
+        xl9_ann = await async_client.get(
+            f"/api/v1/admin/results/export?class_id={cls9.id}&exam_type_id={ets['Annual']}&format=excel"
+        )
+        assert xl9_ann.status_code == 200
+        assert _extract_excel_headers(xl9_ann.content, has_member_groups=False) == _flatten_layout_headers(
+            g9_ann["layout"]
+        )
+    finally:
+        app.dependency_overrides.pop(require_admin, None)
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+@pytest.mark.asyncio
+async def test_excel_formatting_print_setup_and_filenames(async_client, db: AsyncSession):
+    invalidate_active_scheme_cache(db)
+    admin = await _seed_admin(db, "xl_fmt")
+    cls9, _ = await _assign_std_subjects(
+        db,
+        "9",
+        [
+            ("MAR", "Marathi"),
+            ("HIN", "Hindi"),
+            ("ENG", "English"),
+            ("MATH1", "Maths-1"),
+            ("MATH2", "Maths-2"),
+            ("SCI1", "Science-1"),
+            ("SCI2", "Science-2"),
+            ("HIST", "History"),
+            ("GEOG", "Geography"),
+            ("WS", "W.S."),
+            ("RSP", "R.S.P"),
+            ("PE", "P.E"),
+        ],
+    )
+    stu = Student(roll_no="1", name="Aarav Deshmukh", class_id=cls9.id)
+    db.add(stu)
+    await db.commit()
+
+    acad_year = get_current_academic_year()
+    app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
+    try:
+        qs9 = await async_client.post(
+            "/api/v1/admin/result-schemes/quick-setup",
+            json={"class_name": "9", "academic_year": acad_year},
+        )
+        assert qs9.status_code == 201, qs9.text
+        assert (await async_client.post(f"/api/v1/admin/result-schemes/{qs9.json()['id']}/activate")).status_code == 200
+        ets = {et.name: et.id for et in (await db.scalars(select(ExamType))).all()}
+
+        expected_files = [
+            ("Semester 1", f"Std9A_Semester1_{acad_year}.xlsx", 5),
+            ("Unit Test 1", f"Std9A_UnitTest1_{acad_year}.xlsx", 5),
+            ("Annual", f"Std9A_Annual_{acad_year}.xlsx", 4),
+        ]
+        for ex_name, expected_fname, expected_sub_row in expected_files:
+            res = await async_client.get(
+                f"/api/v1/admin/results/export?class_id={cls9.id}&exam_type_id={ets[ex_name]}&format=excel&academic_year={acad_year}"
+            )
+            assert res.status_code == 200, res.text
+            cd = res.headers.get("content-disposition", "")
+            assert expected_fname in cd, f"Expected {expected_fname} in {cd}"
+
+            wb = load_workbook(BytesIO(res.content))
+            ws = wb.active
+
+            # School name appears exactly once in rows 1-2
+            top_vals = [
+                ws.cell(row=r, column=c).value
+                for r in (1, 2)
+                for c in range(1, ws.max_column + 1)
+                if ws.cell(row=r, column=c).value is not None
+            ]
+            assert sum(1 for v in top_vals if "Amarkor Vidyalaya" in str(v)) == 1
+            assert f"Std 9 A | {ex_name} | Academic year {acad_year}" == ws["A2"].value
+
+            # Merged title cells exist for rows 1 and 2
+            merged_strs = {str(rng) for rng in ws.merged_cells.ranges}
+            assert any(s.startswith("A1:") and s.endswith("1") for s in merged_strs)
+            assert any(s.startswith("A2:") and s.endswith("2") for s in merged_strs)
+
+            # Student name column width >= 28 and Roll No width == 8
+            assert (ws.column_dimensions["A"].width or 0) == 8
+            assert (ws.column_dimensions["B"].width or 0) >= 28
+
+            # Freeze panes & landscape print setup
+            assert ws.freeze_panes == f"C{expected_sub_row + 1}"
+            assert ws.page_setup.orientation == ws.ORIENTATION_LANDSCAPE
+            assert ws.print_title_rows
+
+            # Header rows are bold and merged
+            assert ws.cell(row=3, column=1).font.bold is True
+            assert ws.cell(row=expected_sub_row, column=3).font.bold is True
+
+            # No unwrapped cell text longer than its column width (skipping merged title rows 1-2)
+            from openpyxl.utils import get_column_letter
+            for r in range(3, ws.max_row + 1):
+                for c in range(1, ws.max_column + 1):
+                    cell = ws.cell(row=r, column=c)
+                    if cell.value is None or (cell.alignment and cell.alignment.wrap_text):
+                        continue
+                    col_w = ws.column_dimensions[get_column_letter(c)].width or 10
+                    assert len(str(cell.value)) <= col_w
+    finally:
+        app.dependency_overrides.pop(require_admin, None)
+        app.dependency_overrides.pop(get_current_user, None)
