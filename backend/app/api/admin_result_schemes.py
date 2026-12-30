@@ -29,10 +29,15 @@ from app.models.school_class import SchoolClass, class_subjects
 from app.models.subject import Subject
 from app.models.teacher import Teacher
 from app.schemas.result_scheme import (
+    AcademicYearsResponse,
     BulkAddComponentRequest,
     CopyExamComponentsRequest,
     FinalResultConfigRequest,
     QuickSetupRequest,
+    RolloverCreatedItem,
+    RolloverRequest,
+    RolloverResponse,
+    RolloverSkippedItem,
     ResultSchemeCreate,
     ResultSchemeDetailResponse,
     ResultSchemeSummaryResponse,
@@ -318,6 +323,11 @@ async def _sync_draft_standard_subjects(db: AsyncSession, scheme: ResultScheme) 
                 is_middle_activity_std and code_upper in {"KALAA", "KARY", "SHAR", "DRAW"}
             )
         )
+        default_show_grade = (
+            False
+            if (scheme.class_name in {"9", "10"} and default_kind == "SCORED")
+            else True
+        )
         db.add(
             SchemeSubject(
                 scheme_id=scheme.id,
@@ -326,9 +336,25 @@ async def _sync_draft_standard_subjects(db: AsyncSession, scheme: ResultScheme) 
                 counts_in_total=default_counts_in_total,
                 pass_marks=None,
                 counts_in_pass=default_counts_in_pass,
+                show_grade=default_show_grade,
                 display_order=next_order,
             )
         )
+
+
+@router.get("/academic-years", response_model=AcademicYearsResponse)
+async def get_academic_years(db: AsyncSession = Depends(get_db)):
+    current_year = get_current_academic_year()
+    try:
+        start_yr = int(current_year.split("-")[0])
+    except (ValueError, IndexError):
+        start_yr = 2026
+    generated = {f"{y}-{(y + 1) % 100:02d}" for y in range(start_yr - 1, start_yr + 4)}
+    db_years = set(
+        (await db.scalars(select(ResultScheme.academic_year).distinct())).all()
+    )
+    all_years = sorted({y for y in (generated | db_years) if y})
+    return AcademicYearsResponse(current_year=current_year, years=all_years)
 
 
 @router.get("/standard-subjects", response_model=List[StandardSubjectResponse])
@@ -679,6 +705,11 @@ async def quick_setup_result_scheme(
                     else None
                 ),
                 counts_in_pass=bool(subj_spec.get("counts_in_pass", True)),
+                show_grade=(
+                    True
+                    if subj_spec.get("kind", "SCORED") == "GRADE_ONLY"
+                    else bool(subj_spec.get("show_grade", True))
+                ),
                 grade_scale_id=subj_scale.id if subj_scale else None,
                 group_id=grp_obj.id if grp_obj else None,
                 display_order=int(subj_spec.get("display_order", idx)),
@@ -729,24 +760,23 @@ async def update_result_scheme(
     return _detail_to_response(await _load_scheme_detail(db, scheme.id))
 
 
-@router.post("/{scheme_id}/copy", response_model=ResultSchemeDetailResponse, status_code=status.HTTP_201_CREATED)
-async def copy_result_scheme(
-    scheme_id: int,
-    data: Optional[SchemeCopyRequest] = None,
-    admin: Teacher = Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    src = await _load_scheme_detail(db, scheme_id)
-    req = data or SchemeCopyRequest()
-    target_class = req.target_class_name or src.class_name
-    target_year = req.target_academic_year or src.academic_year
+async def _create_scheme_copy_from_source(
+    db: AsyncSession,
+    src: ResultScheme,
+    *,
+    target_class: str,
+    target_year: str,
+    admin_id: int,
+    name: Optional[str] = None,
+    change_note: Optional[str] = None,
+) -> ResultScheme:
     version = await _next_version(db, target_class, target_year)
 
     new_scheme = ResultScheme(
         class_name=target_class,
         academic_year=target_year,
         version=version,
-        name=req.name or f"Std {target_class} ({target_year}) v{version}",
+        name=name or f"Std {target_class} ({target_year}) v{version}",
         status="DRAFT",
         overall_scale_id=src.overall_scale_id,
         pass_percent=src.pass_percent,
@@ -756,8 +786,8 @@ async def copy_result_scheme(
         rank_basis=src.rank_basis,
         rank_include_failed=src.rank_include_failed,
         missing_source_policy=src.missing_source_policy,
-        change_note=req.change_note,
-        created_by=admin.id,
+        change_note=change_note,
+        created_by=admin_id,
     )
     db.add(new_scheme)
     await db.flush()
@@ -797,6 +827,7 @@ async def copy_result_scheme(
                 pass_percent=ss.pass_percent,
                 pass_marks=ss.pass_marks,
                 counts_in_pass=ss.counts_in_pass,
+                show_grade=True if ss.kind == "GRADE_ONLY" else bool(ss.show_grade),
                 grade_scale_id=ss.grade_scale_id,
                 group_id=group_id_map.get(ss.group_id) if ss.group_id else None,
                 display_order=idx,
@@ -856,6 +887,116 @@ async def copy_result_scheme(
 
     await db.flush()
     await _sync_draft_standard_subjects(db, new_scheme)
+    return new_scheme
+
+
+@router.post("/rollover", response_model=RolloverResponse)
+async def rollover_result_schemes(
+    data: RolloverRequest,
+    admin: Teacher = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create DRAFT copies in to_year for every standard with a valid ACTIVE rulebook in from_year."""
+    from_year = data.from_year.strip()
+    to_year = data.to_year.strip()
+    if from_year == to_year:
+        raise HTTPException(status_code=400, detail="from_year and to_year must differ")
+
+    active_sources = list(
+        (
+            await db.scalars(
+                select(ResultScheme).where(
+                    ResultScheme.academic_year == from_year,
+                    ResultScheme.status == "ACTIVE",
+                )
+            )
+        ).all()
+    )
+    active_sources.sort(
+        key=lambda s: (0, int(s.class_name)) if s.class_name.isdigit() else (1, s.class_name)
+    )
+
+    existing_to_classes = set(
+        (
+            await db.scalars(
+                select(ResultScheme.class_name).where(ResultScheme.academic_year == to_year)
+            )
+        ).all()
+    )
+
+    created: list[RolloverCreatedItem] = []
+    skipped: list[RolloverSkippedItem] = []
+
+    for src_summary in active_sources:
+        cname = src_summary.class_name
+        if cname in existing_to_classes:
+            skipped.append(
+                RolloverSkippedItem(
+                    class_name=cname,
+                    source_scheme_id=src_summary.id,
+                    reason=f"Already has a rulebook in {to_year}",
+                )
+            )
+            continue
+
+        src_detail = await _load_scheme_detail(db, src_summary.id)
+        validation = await _run_scheme_validation(db, src_detail)
+        if not validation.valid:
+            skipped.append(
+                RolloverSkippedItem(
+                    class_name=cname,
+                    source_scheme_id=src_detail.id,
+                    reason="; ".join(validation.errors) or "Validation failed",
+                )
+            )
+            continue
+
+        new_scheme = await _create_scheme_copy_from_source(
+            db,
+            src_detail,
+            target_class=cname,
+            target_year=to_year,
+            admin_id=admin.id,
+            change_note=f"Rolled over from {from_year} v{src_detail.version}",
+        )
+        created.append(
+            RolloverCreatedItem(
+                class_name=cname,
+                source_scheme_id=src_detail.id,
+                new_scheme_id=new_scheme.id,
+                version=new_scheme.version,
+            )
+        )
+
+    await db.commit()
+    return RolloverResponse(
+        from_year=from_year,
+        to_year=to_year,
+        created=created,
+        skipped=skipped,
+    )
+
+
+@router.post("/{scheme_id}/copy", response_model=ResultSchemeDetailResponse, status_code=status.HTTP_201_CREATED)
+async def copy_result_scheme(
+    scheme_id: int,
+    data: Optional[SchemeCopyRequest] = None,
+    admin: Teacher = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    src = await _load_scheme_detail(db, scheme_id)
+    req = data or SchemeCopyRequest()
+    target_class = req.target_class_name or src.class_name
+    target_year = req.target_academic_year or src.academic_year
+    new_scheme = await _create_scheme_copy_from_source(
+        db,
+        src,
+        target_class=target_class,
+        target_year=target_year,
+        admin_id=admin.id,
+        name=req.name,
+        change_note=req.change_note,
+    )
     await db.commit()
     return _detail_to_response(await _load_scheme_detail(db, new_scheme.id))
 
@@ -1158,6 +1299,11 @@ async def quick_setup_result_scheme(
                     else None
                 ),
                 counts_in_pass=bool(subj_spec.get("counts_in_pass", True)),
+                show_grade=(
+                    True
+                    if subj_spec.get("kind", "SCORED") == "GRADE_ONLY"
+                    else bool(subj_spec.get("show_grade", True))
+                ),
                 grade_scale_id=subj_scale.id if subj_scale else None,
                 group_id=grp_obj.id if grp_obj else None,
                 display_order=int(subj_spec.get("display_order", idx)),
@@ -1519,6 +1665,7 @@ async def replace_scheme_subjects(
                 pass_percent=s.pass_percent,
                 pass_marks=s.pass_marks,
                 counts_in_pass=s.counts_in_pass,
+                show_grade=True if s.kind == "GRADE_ONLY" else bool(s.show_grade),
                 grade_scale_id=s.grade_scale_id,
                 group_id=s.group_id,
                 display_order=s.display_order,
@@ -2246,6 +2393,7 @@ async def test_calculate_scheme(
             pass_percentage=ss.pass_percentage,
             pass_marks=ss.pass_marks,
             counts_in_pass=ss.counts_in_pass,
+            show_grade=ss.show_grade,
             grade_scale=ss.grade_scale or ex_cfg.grade_scale or cfg.overall_scale,
             rounding_mode=ss.rounding_mode,
             decimal_places=ss.decimal_places,
