@@ -68,6 +68,7 @@ subjects:
   - name: Marathi
     code: MAR
     kind: SCORED
+    show_grade: false
     counts_in_total: true
     counts_in_pass: true
     pass_marks: 35
@@ -81,6 +82,7 @@ subjects:
   - name: Hindi
     code: HIN
     kind: SCORED
+    show_grade: false
     slot_code: SECOND_LANG
     counts_in_total: true
     counts_in_pass: true
@@ -96,6 +98,7 @@ subjects:
     code: SAN
     optional: true
     kind: SCORED
+    show_grade: false
     slot_code: SECOND_LANG
     counts_in_total: true
     counts_in_pass: true
@@ -110,6 +113,7 @@ subjects:
   - name: English
     code: ENG
     kind: SCORED
+    show_grade: false
     counts_in_total: true
     counts_in_pass: true
     pass_marks: 35
@@ -123,6 +127,7 @@ subjects:
   - name: Maths-1
     code: MATH1
     kind: SCORED
+    show_grade: false
     group_code: MATH
     counts_in_total: true
     counts_in_pass: true
@@ -136,6 +141,7 @@ subjects:
   - name: Maths-2
     code: MATH2
     kind: SCORED
+    show_grade: false
     group_code: MATH
     counts_in_total: true
     counts_in_pass: true
@@ -148,6 +154,7 @@ subjects:
   - name: Science-1
     code: SCI1
     kind: SCORED
+    show_grade: false
     group_code: SCI
     counts_in_total: true
     counts_in_pass: true
@@ -161,6 +168,7 @@ subjects:
   - name: Science-2
     code: SCI2
     kind: SCORED
+    show_grade: false
     group_code: SCI
     counts_in_total: true
     counts_in_pass: true
@@ -173,6 +181,7 @@ subjects:
   - name: History
     code: HIST
     kind: SCORED
+    show_grade: false
     group_code: S-SCI
     counts_in_total: true
     counts_in_pass: true
@@ -186,6 +195,7 @@ subjects:
   - name: Geography
     code: GEOG
     kind: SCORED
+    show_grade: false
     group_code: S-SCI
     counts_in_total: true
     counts_in_pass: true
@@ -199,6 +209,7 @@ subjects:
   - name: W.S.
     code: WS
     kind: GRADE_ONLY
+    show_grade: true
     counts_in_total: false
     counts_in_pass: false
     max_marks: 50
@@ -210,6 +221,7 @@ subjects:
   - name: R.S.P
     code: RSP
     kind: GRADE_ONLY
+    show_grade: true
     counts_in_total: false
     counts_in_pass: false
     max_marks: 100
@@ -221,6 +233,7 @@ subjects:
   - name: P.E
     code: PE
     kind: GRADE_ONLY
+    show_grade: true
     counts_in_total: false
     counts_in_pass: false
     max_marks: 100
