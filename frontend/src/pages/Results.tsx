@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useId, useCallback } from 'react';
 import { toast } from 'react-hot-toast';
 import api from '../api';
-import { resultApi, ResultCellGroupDTO } from '../api/results';
+import { resultApi, resultSchemesApi, ResultCellGroupDTO } from '../api/results';
 import { getApiErrorMessage } from '../utils/apiError';
 import { ResultComponentCell } from '../components/ResultComponentCell';
 import {
@@ -47,6 +47,7 @@ interface SubjectConfig {
   id: number;
   name: string;
   kind?: 'SCORED' | 'GRADE_ONLY';
+  show_grade?: boolean;
   group_id?: number | null;
   components: ComponentConfig[];
 }
@@ -443,6 +444,8 @@ const Results: React.FC = () => {
   const [downloadSuccess, setDownloadSuccess] = useState(false);
   const [selectedClass, setSelectedClass] = useState<number | ''>('');
   const [selectedExam, setSelectedExam] = useState<number | ''>('');
+  const [academicYears, setAcademicYears] = useState<string[]>(['2025-26', '2026-27', '2027-28']);
+  const [selectedAcademicYear, setSelectedAcademicYear] = useState<string>('2026-27');
 
   // Load classes
   useEffect(() => {
@@ -457,12 +460,19 @@ const Results: React.FC = () => {
     fetchClasses();
   }, []);
 
-  // Load exam types
+  // Load exam types & academic years
   useEffect(() => {
     const fetchExamTypes = async () => {
       try {
-        const response = await api.get('/admin/exam-types/');
-        setExamTypes(response.data);
+        const [exRes, ayRes] = await Promise.all([
+          api.get('/admin/exam-types/'),
+          resultSchemesApi.academicYears().catch(() => null),
+        ]);
+        setExamTypes(exRes.data);
+        if (ayRes) {
+          if (ayRes.years?.length) setAcademicYears(ayRes.years);
+          if (ayRes.current_year) setSelectedAcademicYear(ayRes.current_year);
+        }
       } catch (error) {
         toast.error(getApiErrorMessage(error, 'Failed to load exam types'));
       }
@@ -473,7 +483,8 @@ const Results: React.FC = () => {
   const reloadResults = async () => {
     if (!selectedClass || !selectedExam) return;
     const response = await api.get(
-      `/admin/results/class/${selectedClass}/exam/${selectedExam}`
+      `/admin/results/class/${selectedClass}/exam/${selectedExam}`,
+      { params: selectedAcademicYear ? { academic_year: selectedAcademicYear } : undefined }
     );
     const data = response.data || {};
     const studentList: StudentResult[] = data.students || [];
@@ -529,7 +540,7 @@ const Results: React.FC = () => {
       }
     };
     fetchResults();
-  }, [selectedClass, selectedExam]);
+  }, [selectedClass, selectedExam, selectedAcademicYear]);
 
   const unconfiguredSubjects = useMemo(
     () => subjects.filter((s) => s.components.length === 0),
@@ -553,7 +564,7 @@ const Results: React.FC = () => {
   const scoredBlocks = useMemo<ScoredBlock[]>(() => {
     const groupById = new Map(groups.map((g) => [g.group_id, g]));
     const seenGroups = new Set<number>();
-    const grpSummarySpan = showPassFail ? 3 : 1;
+    const grpSummarySpan = 1;
     const out: ScoredBlock[] = [];
     for (const subj of scoredSubjects) {
       const gid = subj.group_id;
@@ -572,10 +583,11 @@ const Results: React.FC = () => {
           colSpan: membersSpan + grpSummarySpan,
         });
       } else {
+        const gradeSpan = showPassFail && subj.show_grade !== false ? 1 : 0;
         out.push({
           type: 'single',
           subject: subj,
-          colSpan: subj.components.length > 0 ? subj.components.length + 1 : 1,
+          colSpan: subj.components.length > 0 ? subj.components.length + 1 + gradeSpan : 1,
         });
       }
     }
@@ -586,9 +598,20 @@ const Results: React.FC = () => {
   const headerRowsCount = hasGroups ? 3 : 2;
 
   const fetchOverallAdmin = useCallback(async (classId: number, examTypeId: number) => {
-    const response = await api.get(`/admin/results/class/${classId}/exam/${examTypeId}`);
+    const response = await api.get(`/admin/results/class/${classId}/exam/${examTypeId}`, {
+      params: selectedAcademicYear ? { academic_year: selectedAcademicYear } : undefined,
+    });
     return (response.data?.students || []) as StudentResult[];
-  }, []);
+  }, [selectedAcademicYear]);
+
+  const patchAdminCellWithYear = useCallback(
+    (payload: Parameters<typeof resultApi.patchAdminCell>[0]) =>
+      resultApi.patchAdminCell({
+        ...payload,
+        academic_year: selectedAcademicYear || undefined,
+      }),
+    [selectedAcademicYear]
+  );
 
   const {
     cellStatuses,
@@ -604,7 +627,7 @@ const Results: React.FC = () => {
     marks,
     setMarks,
     setStudents,
-    patchCell: resultApi.patchAdminCell,
+    patchCell: patchAdminCellWithYear,
     fetchOverall: fetchOverallAdmin,
   });
 
@@ -620,14 +643,19 @@ const Results: React.FC = () => {
           class_id: selectedClass,
           exam_type_id: selectedExam,
           format: 'excel',
+          academic_year: selectedAcademicYear || undefined,
         },
         responseType: 'blob',
       });
       const contentDisposition = response.headers['content-disposition'];
-      let filename = 'results.xlsx';
+      const cleanStd = String(currentClassObj?.class_name || '').replace(/[^a-zA-Z0-9]/g, '');
+      const cleanDiv = String(currentClassObj?.division || '').replace(/[^a-zA-Z0-9]/g, '');
+      const cleanExam = String(currentExamObj?.name || 'Results').replace(/[^a-zA-Z0-9]/g, '');
+      const cleanYear = String(selectedAcademicYear || '').replace(/[^a-zA-Z0-9-]/g, '');
+      let filename = `Std${cleanStd}${cleanDiv || '_All'}_${cleanExam}${cleanYear ? `_${cleanYear}` : ''}.xlsx`;
       if (contentDisposition) {
-        const match = contentDisposition.match(/filename="?([^"]+)"?/);
-        if (match) filename = match[1];
+        const match = contentDisposition.match(/filename="?([^";]+)"?/i);
+        if (match && match[1]) filename = match[1].trim();
       }
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement('a');
@@ -728,6 +756,19 @@ const Results: React.FC = () => {
             value={selectedExam}
             onChange={(val) => setSelectedExam(val as number)}
           />
+
+          <CustomDropdown
+            id="year-selector"
+            label="Academic Year"
+            icon={<FileText className="w-3.5 h-3.5" />}
+            placeholder="Select Year"
+            options={academicYears.map((yr) => ({
+              value: yr,
+              label: yr,
+            }))}
+            value={selectedAcademicYear}
+            onChange={(val) => setSelectedAcademicYear(String(val))}
+          />
         </div>
       </div>
 
@@ -823,8 +864,8 @@ const Results: React.FC = () => {
             </div>
           )}
 
-          {/* Unconfigured subjects banner */}
-          {unconfiguredSubjects.length > 0 && (
+          {/* Unconfigured subjects banner (hidden for derived / read-only Annual views) */}
+          {!layout?.is_derived && !layout?.read_only && unconfiguredSubjects.length > 0 && (
             <div className="px-5 py-3 border-b border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-200">
               <span className="font-bold">Not configured: </span>
               {unconfiguredSubjects.map((s) => s.name).join(', ')}
@@ -1084,7 +1125,7 @@ const Results: React.FC = () => {
                             </th>
                           ))}
                           <th
-                            colSpan={showPassFail ? 3 : 1}
+                            colSpan={1}
                             className="px-2 py-2 text-[11px] font-bold text-[#1769FF] dark:text-[#3B82F6] text-center border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20"
                           >
                             Group Total
@@ -1133,16 +1174,6 @@ const Results: React.FC = () => {
                           <th className="px-2 py-2 text-[10px] font-bold uppercase text-[#1769FF] text-center min-w-16 border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20">
                             Total
                           </th>
-                          {showPassFail && (
-                            <>
-                              <th className="px-2 py-2 text-[10px] font-bold uppercase text-[#1769FF] text-center min-w-14 border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20">
-                                Grade
-                              </th>
-                              <th className="px-2 py-2 text-[10px] font-bold uppercase text-[#1769FF] text-center min-w-16 border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20">
-                                Result
-                              </th>
-                            </>
-                          )}
                         </React.Fragment>
                       );
                     }
@@ -1176,6 +1207,14 @@ const Results: React.FC = () => {
                         >
                           एकूण
                         </th>
+                        {showPassFail && subj.show_grade !== false && (
+                          <th
+                            key={`${subj.id}-grd`}
+                            className="px-2 py-2 text-[10px] font-bold uppercase tracking-wider text-[#1769FF] dark:text-[#3B82F6] text-center min-w-14 border-r border-[#E2E8F0] dark:border-[#253044]"
+                          >
+                            Grade
+                          </th>
+                        )}
                       </React.Fragment>
                     );
                   })}
@@ -1212,7 +1251,7 @@ const Results: React.FC = () => {
               <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#253044]">
                 {students.map((student, index) => {
                   const hasAny = student.total_obtained !== null && student.total_obtained !== undefined;
-                  const renderSubjectPartCells = (subj: SubjectConfig, includeSubtotal = true) => {
+                  const renderSubjectPartCells = (subj: SubjectConfig, includeSubtotal = true, includeGrade = false) => {
                     if (subj.components.length === 0) {
                       return (
                         <td
@@ -1262,6 +1301,24 @@ const Results: React.FC = () => {
                             {subtotal !== null ? subtotal : '—'}
                           </td>
                         )}
+                        {includeGrade && (
+                          <td
+                            key={`${subj.id}-grd`}
+                            className="px-2 py-2 text-center border-r border-[#E2E8F0] dark:border-[#253044]"
+                          >
+                            {subjData?.grade ? (
+                              <span
+                                className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md text-xs font-bold border ${getGradeBadgeStyle(
+                                  subjData.grade
+                                )}`}
+                              >
+                                {subjData.grade}
+                              </span>
+                            ) : (
+                              <span className="text-[#475569] text-xs">—</span>
+                            )}
+                          </td>
+                        )}
                       </React.Fragment>
                     );
                   };
@@ -1290,40 +1347,14 @@ const Results: React.FC = () => {
                                   ? grpRes.marks_obtained
                                   : '—'}
                               </td>
-                              {showPassFail && (
-                                <>
-                                  <td className="px-2 py-2 text-center border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20">
-                                    {grpRes?.grade ? (
-                                      <span
-                                        className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[11px] font-bold border ${getGradeBadgeStyle(
-                                          grpRes.grade
-                                        )}`}
-                                      >
-                                        {grpRes.grade}
-                                      </span>
-                                    ) : (
-                                      <span className="text-xs text-[#475569]">—</span>
-                                    )}
-                                  </td>
-                                  <td className="px-2 py-2 text-center border-r border-[#E2E8F0] dark:border-[#253044] bg-blue-50/40 dark:bg-blue-950/20">
-                                    {grpRes?.status ? (
-                                      <span
-                                        className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${getResultStatusBadgeStyle(
-                                          grpRes.status
-                                        )}`}
-                                      >
-                                        {grpRes.status}
-                                      </span>
-                                    ) : (
-                                      <span className="text-xs text-[#475569]">—</span>
-                                    )}
-                                  </td>
-                                </>
-                              )}
                             </React.Fragment>
                           );
                         }
-                        return renderSubjectPartCells(blk.subject, true);
+                        return renderSubjectPartCells(
+                          blk.subject,
+                          true,
+                          showPassFail && blk.subject.show_grade !== false
+                        );
                       })}
 
                       <td className="px-3 py-2 text-center text-xs font-bold text-[#0F172A] dark:text-[#F8FAFC] border-r border-[#E2E8F0] dark:border-[#253044] font-heading">
