@@ -65,6 +65,7 @@ interface DraftSubjectRow {
   parts: DraftPart[];
   counts_in_total: boolean;
   counts_in_pass: boolean;
+  show_grade: boolean;
   slot_code: string;
   pass_marks: string;
   kind: 'SCORED' | 'GRADE_ONLY';
@@ -74,7 +75,7 @@ interface DraftSubjectRow {
 }
 
 const STANDARDS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'];
-const ACADEMIC_YEARS = ['2025-26', '2026-27', '2027-28'];
+const FALLBACK_ACADEMIC_YEARS = ['2025-26', '2026-27', '2027-28', '2028-29', '2029-30'];
 
 const MAIN_CODE_ORDER: Record<string, number> = {
   MAR: 1,
@@ -305,6 +306,8 @@ const SubjectMaxMarks: React.FC = () => {
   // Start screen
   const [selectedStandard, setSelectedStandard] = useState<string>('1');
   const [selectedYear, setSelectedYear] = useState<string>('2026-27');
+  const [academicYears, setAcademicYears] = useState<string[]>(FALLBACK_ACADEMIC_YEARS);
+  const yearInitialized = useRef(false);
   const [schemes, setSchemes] = useState<ResultSchemeSummaryDTO[]>([]);
   const [allSchemes, setAllSchemes] = useState<ResultSchemeSummaryDTO[]>([]);
   const [loadingList, setLoadingList] = useState(false);
@@ -400,16 +403,24 @@ const SubjectMaxMarks: React.FC = () => {
 
   const loadReferenceData = async () => {
     try {
-      const [exRes, clsRes, scRes, allSchRes] = await Promise.all([
+      const [exRes, clsRes, scRes, allSchRes, ayRes] = await Promise.all([
         resultApi.getExamTypes(),
         api.get('/admin/classes/'),
         gradingScalesApi.list(),
         resultSchemesApi.list(),
+        resultSchemesApi.academicYears().catch(() => null),
       ]);
       setExamTypes(exRes || []);
       setClasses(clsRes.data || []);
       setScales(scRes || []);
       setAllSchemes(allSchRes || []);
+      if (ayRes) {
+        if (ayRes.years?.length) setAcademicYears(ayRes.years);
+        if (!yearInitialized.current && ayRes.current_year) {
+          yearInitialized.current = true;
+          setSelectedYear(ayRes.current_year);
+        }
+      }
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'Failed to load reference data'));
     }
@@ -686,6 +697,12 @@ const SubjectMaxMarks: React.FC = () => {
           item.ss && item.ss.counts_in_pass !== undefined
             ? Boolean(item.ss.counts_in_pass)
             : defaultCountsInPassForCode(item.code, detail.class_name),
+        show_grade:
+          item.ss && item.ss.kind === 'GRADE_ONLY'
+            ? true
+            : item.ss && item.ss.show_grade !== undefined
+            ? Boolean(item.ss.show_grade)
+            : !(detail.class_name === '9' || detail.class_name === '10'),
         slot_code: item.ss && item.ss.slot_code ? item.ss.slot_code : '',
         pass_marks:
           item.ss && item.ss.pass_marks !== null && item.ss.pass_marks !== undefined
@@ -856,6 +873,40 @@ const SubjectMaxMarks: React.FC = () => {
       toast.success('Created new draft rulebook');
     } catch (err: any) {
       toast.error(getApiErrorMessage(err, 'Failed to create rulebook'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePrepareNextAcademicYear = async () => {
+    const startYr = Number(selectedYear.split('-')[0]);
+    if (Number.isNaN(startYr)) return;
+    const nextYear = `${startYr + 1}-${String((startYr + 2) % 100).padStart(2, '0')}`;
+    if (
+      !window.confirm(
+        `Create DRAFT rulebooks in ${nextYear} from all valid ACTIVE rulebooks in ${selectedYear}?`
+      )
+    ) {
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await resultSchemesApi.rollover(selectedYear, nextYear);
+      await loadReferenceData();
+      setSelectedYear(nextYear);
+      await loadSchemesForSelection();
+      toast.success(
+        `Rollover to ${nextYear}: ${res.created.length} created, ${res.skipped.length} skipped`
+      );
+      if (res.skipped.length > 0) {
+        const details = res.skipped
+          .slice(0, 3)
+          .map((s) => `Std ${s.class_name}: ${s.reason}`)
+          .join(' | ');
+        toast(details, { duration: 6000 });
+      }
+    } catch (err: any) {
+      toast.error(getApiErrorMessage(err, 'Failed to prepare next academic year'));
     } finally {
       setSaving(false);
     }
@@ -1160,6 +1211,7 @@ const SubjectMaxMarks: React.FC = () => {
     patch: {
       counts_in_total?: boolean;
       counts_in_pass?: boolean;
+      show_grade?: boolean;
       slot_code?: string;
       pass_marks?: string;
       kind?: 'SCORED' | 'GRADE_ONLY';
@@ -1217,6 +1269,7 @@ const SubjectMaxMarks: React.FC = () => {
         counts_in_total: row.kind === 'GRADE_ONLY' ? false : row.counts_in_total,
         pass_marks: row.pass_marks.trim() === '' ? null : Number(row.pass_marks),
         counts_in_pass: row.kind === 'GRADE_ONLY' ? false : row.counts_in_pass,
+        show_grade: row.kind === 'GRADE_ONLY' ? true : row.show_grade,
         grade_scale_id: row.grade_scale_id,
         group_id: row.group_id,
         display_order: i + 1,
@@ -1278,6 +1331,7 @@ const SubjectMaxMarks: React.FC = () => {
         counts_in_total: row.kind === 'GRADE_ONLY' ? false : row.counts_in_total,
         pass_marks: row.pass_marks.trim() === '' ? null : Number(row.pass_marks),
         counts_in_pass: row.kind === 'GRADE_ONLY' ? false : row.counts_in_pass,
+        show_grade: row.kind === 'GRADE_ONLY' ? true : row.show_grade,
         grade_scale_id: row.grade_scale_id,
         group_id: row.group_id,
         display_order: i + 1,
@@ -1403,6 +1457,7 @@ const SubjectMaxMarks: React.FC = () => {
         counts_in_total: row.kind === 'GRADE_ONLY' ? false : row.counts_in_total,
         pass_marks: row.pass_marks.trim() === '' ? null : Number(row.pass_marks),
         counts_in_pass: row.kind === 'GRADE_ONLY' ? false : row.counts_in_pass,
+        show_grade: row.kind === 'GRADE_ONLY' ? true : row.show_grade,
         grade_scale_id: row.grade_scale_id,
         group_id: row.group_id,
         display_order: idx + 1,
@@ -1443,6 +1498,7 @@ const SubjectMaxMarks: React.FC = () => {
               group_id: s.group_id ?? null,
               counts_in_total: s.counts_in_total,
               counts_in_pass: s.counts_in_pass ?? true,
+              show_grade: s.kind === 'GRADE_ONLY' ? true : (s.show_grade ?? true),
               slot_code: s.slot_code || '',
               pass_marks:
                 s.pass_marks !== null && s.pass_marks !== undefined ? String(s.pass_marks) : '',
@@ -2043,7 +2099,7 @@ const SubjectMaxMarks: React.FC = () => {
                 onChange={(e) => setSelectedYear(e.target.value)}
                 className="w-full h-10 px-3 rounded-xl border border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29] text-sm font-semibold"
               >
-                {ACADEMIC_YEARS.map((y) => (
+                {academicYears.map((y) => (
                   <option key={y} value={y}>
                     {y}
                   </option>
@@ -2076,6 +2132,14 @@ const SubjectMaxMarks: React.FC = () => {
               >
                 <Copy className="h-4 w-4" />
                 {t('rulebook.copy_scheme')}
+              </button>
+              <button
+                type="button"
+                onClick={handlePrepareNextAcademicYear}
+                disabled={saving}
+                className="inline-flex items-center gap-2 h-10 px-4 rounded-xl border border-emerald-300 text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 text-xs font-bold hover:bg-emerald-100 disabled:opacity-50"
+              >
+                Prepare next academic year
               </button>
             </div>
           </div>
@@ -2906,6 +2970,7 @@ const SubjectMaxMarks: React.FC = () => {
                                     kind: nextKind,
                                     counts_in_total: nextKind === 'GRADE_ONLY' ? false : row.counts_in_total,
                                     counts_in_pass: nextKind === 'GRADE_ONLY' ? false : row.counts_in_pass,
+                                    show_grade: nextKind === 'GRADE_ONLY' ? true : row.show_grade,
                                   });
                                 }}
                                 className="w-full h-8 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#253044] bg-[#F8FAFC] dark:bg-[#161D29] text-xs"
@@ -2913,6 +2978,20 @@ const SubjectMaxMarks: React.FC = () => {
                                 <option value="SCORED">Scored</option>
                                 <option value="GRADE_ONLY">Grade only</option>
                               </select>
+                              <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] cursor-pointer pt-1">
+                                <input
+                                  type="checkbox"
+                                  checked={isGradeOnly ? true : row.show_grade}
+                                  disabled={isReadOnly || saving || isGradeOnly}
+                                  onChange={(e) =>
+                                    updateSubjectRuleAcrossExams(row.subject_id, {
+                                      show_grade: e.target.checked,
+                                    })
+                                  }
+                                  className="h-3.5 w-3.5 rounded"
+                                />
+                                <span>Show grade of this subject</span>
+                              </label>
                               {showOwnScaleDropdown && (
                                 <div className="space-y-1">
                                   <div className="text-[10px] font-semibold text-[#475569] dark:text-[#94A3B8]">
@@ -3873,6 +3952,9 @@ const SubjectMaxMarks: React.FC = () => {
                     )}
                     {summary.subjectGradesLine && (
                       <div className="text-[#475569] dark:text-[#94A3B8]">{summary.subjectGradesLine}</div>
+                    )}
+                    {summary.groupTotalsNote && (
+                      <div className="text-[#475569] dark:text-[#94A3B8]">{summary.groupTotalsNote}</div>
                     )}
                     <div>{summary.passFailLine}</div>
                     {ex.show_pass_fail !== false && (
