@@ -18,6 +18,7 @@ export interface ExamSummaryData {
   overallGradeLine: string;
   ownGradeTablesLine: string | null;
   subjectGradesLine: string | null;
+  groupTotalsNote: string | null;
   passFailLine: string;
 }
 
@@ -55,6 +56,15 @@ export function buildExamSummary(
         ownScaleEntries.push(`${sName} = ${sScale.name}`);
       }
     }
+    const gradeShownNames: string[] = [];
+    if (showPF) {
+      for (const ss of scheme.subjects) {
+        if (ss.kind === 'GRADE_ONLY' || (ss.show_grade !== false && !ss.group_id)) {
+          gradeShownNames.push(subjectNameById.get(ss.subject_id) || `Subject ${ss.subject_id}`);
+        }
+      }
+    }
+    const hasGroups = (scheme.groups || []).length > 0;
     return {
       examTypeId: ex.exam_type_id,
       examName: exName,
@@ -71,7 +81,10 @@ export function buildExamSummary(
         showPF && ownScaleEntries.length > 0
           ? `Own grade tables (used in all exams that show subject grades): ${ownScaleEntries.join(', ')}, other subjects = ${rulebookScaleName}`
           : null,
-      subjectGradesLine: showPF ? null : 'Subject grades: not shown, only the overall grade',
+      subjectGradesLine: showPF
+        ? `Subject grades shown for: ${gradeShownNames.length > 0 ? gradeShownNames.join(', ') : 'None'}`
+        : 'Subject grades: not shown, only the overall grade',
+      groupTotalsNote: hasGroups ? 'Group totals only' : null,
       passFailLine: `Pass/Fail shown: ${showPF ? 'Yes' : 'No'}`,
     };
   }
@@ -91,6 +104,7 @@ export function buildExamSummary(
   const itemLines: string[] = [];
   const passRules: string[] = [];
   const ownScaleEntries: string[] = [];
+  const gradeShownNames: string[] = [];
 
   for (const ss of activeSubjs) {
     const sName = subjectNameById.get(ss.subject_id) || `Subject ${ss.subject_id}`;
@@ -100,6 +114,7 @@ export function buildExamSummary(
       ownScaleEntries.push(`${sName} = ${sScale.name}`);
     }
     if (ss.kind === 'GRADE_ONLY') {
+      if (showPF) gradeShownNames.push(sName);
       itemLines.push(`${sName}: ${tot} (grade only${sScale ? `, ${sScale.name}` : ''})`);
       continue;
     }
@@ -121,6 +136,9 @@ export function buildExamSummary(
       continue;
     }
     itemLines.push(`${sName}: ${tot}`);
+    if (showPF && ss.show_grade !== false) {
+      gradeShownNames.push(sName);
+    }
     if (ss.counts_in_total) {
       const sk = (ss.slot_code || '').trim().toUpperCase();
       if (!sk) grandMax += tot;
@@ -150,7 +168,10 @@ export function buildExamSummary(
       showPF && ownScaleEntries.length > 0
         ? `Own grade tables (used in all exams that show subject grades): ${ownScaleEntries.join(', ')}, other subjects = ${rulebookScaleName}`
         : null,
-    subjectGradesLine: showPF ? null : 'Subject grades: not shown, only the overall grade',
+    subjectGradesLine: showPF
+      ? `Subject grades shown for: ${gradeShownNames.length > 0 ? gradeShownNames.join(', ') : 'None'}`
+      : 'Subject grades: not shown, only the overall grade',
+    groupTotalsNote: seenGroups.size > 0 ? 'Group totals only' : null,
     passFailLine: `Pass/Fail shown: ${showPF ? 'Yes' : 'No'}`,
   };
 }

@@ -87,7 +87,10 @@ test('Std 5 Semester and Unit summary text shows overall and own grade tables cl
     semSummary.ownGradeTablesLine,
     'Own grade tables (used in all exams that show subject grades): EVS I = EVS-I marks, EVS II = EVS-II marks, other subjects = Std 1-8 A1-D',
   );
-  assert.equal(semSummary.subjectGradesLine, null);
+  assert.equal(
+    semSummary.subjectGradesLine,
+    'Subject grades shown for: Marathi, EVS I, EVS II',
+  );
 
   const unitSummary = buildExamSummary(scheme, scheme.exams[1], scales, examNameById, subjectNameById);
   assert.equal(unitSummary.overallGradeLine, 'Overall grade table: Std 1-8 A1-D');
@@ -183,7 +186,10 @@ test('Std 9 Semester and Unit summary text shows exam unit scale and grade-only 
     semSummary.ownGradeTablesLine,
     'Own grade tables (used in all exams that show subject grades): W.S. = Std 9-10 W.S. (Marks), P.E. = Std 9-10 R.S.P./P.E. (Marks), other subjects = Std 9-10 (A-E)',
   );
-  assert.equal(semSummary.subjectGradesLine, null);
+  assert.equal(
+    semSummary.subjectGradesLine,
+    'Subject grades shown for: Marathi, W.S., P.E.',
+  );
 
   const unitSummary = buildExamSummary(scheme, scheme.exams[1], scales, examNameById, subjectNameById);
   assert.equal(unitSummary.overallGradeLine, 'Overall grade table: Std 9-10 Unit (A-E)');
