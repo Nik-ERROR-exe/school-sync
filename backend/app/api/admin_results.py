@@ -1,6 +1,7 @@
 import asyncio
 import csv
 import io
+import re
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
@@ -17,6 +18,7 @@ from app.models.student import Student
 from app.models.exam_type import ExamType
 from app.schemas.result import ResultResponse, ResultUpdate, ResultBatchCreateWithComponents
 from app.schemas.result_component import ResultCellPatchRequest, ResultCellSubjectResponse
+from app.core.date_utils import get_current_academic_year
 from app.services.result_service import (
     build_class_results_layout,
     compute_class_exam_results,
@@ -129,10 +131,11 @@ async def create_or_update_results(
 async def get_results_by_class_and_exam(
     class_id: int,
     exam_type_id: int,
+    academic_year: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db)
 ):
     """Returns results grouped by student for a given class and exam type asynchronously."""
-    comp = await compute_class_exam_results(db, class_id, exam_type_id)
+    comp = await compute_class_exam_results(db, class_id, exam_type_id, academic_year=academic_year)
     if comp.school_class is None:
         return {"students": [], "subjects": [], "groups": [], "show_pass_fail": True}
 
@@ -143,6 +146,7 @@ async def get_results_by_class_and_exam(
             "id": s.id,
             "name": s.subject_name,
             "kind": cfg.kind,
+            "show_grade": cfg.show_grade,
             "group_id": cfg.group_id,
             "components": [
                 {
@@ -320,6 +324,7 @@ async def export_results(
     class_id: int = Query(...),
     exam_type_id: int = Query(...),
     format: str = Query("csv"),
+    academic_year: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db)
 ):
     exam_type = (await db.execute(
@@ -328,7 +333,7 @@ async def export_results(
     if exam_type is None:
         raise HTTPException(status_code=404, detail="Exam type not found")
 
-    comp = await compute_class_exam_results(db, class_id, exam_type_id)
+    comp = await compute_class_exam_results(db, class_id, exam_type_id, academic_year=academic_year)
     if comp.school_class is None:
         raise HTTPException(status_code=404, detail="Class not found")
     if comp.not_configured_message:
@@ -410,10 +415,26 @@ async def export_results(
             "rank": comp.ranks.get(student.id),
         })
 
+    effective_year = academic_year or get_current_academic_year()
+    std_clean = re.sub(r"[^A-Za-z0-9]", "", str(comp.school_class.class_name or ""))
+    div_raw = str(comp.school_class.division or "").strip()
+    div_clean = re.sub(r"[^A-Za-z0-9]", "", div_raw)
+    std_part = f"Std{std_clean}{div_clean}" if div_clean else f"Std{std_clean}_All"
+    exam_clean = re.sub(r"[^A-Za-z0-9]", "", str(effective_exam_name or "")) or "Results"
+    year_clean = re.sub(r"[^A-Za-z0-9-]", "", str(effective_year or ""))
+    export_stem = f"{std_part}_{exam_clean}_{year_clean}" if year_clean else f"{std_part}_{exam_clean}"
+
+    class_subtitle = (
+        f"Std {comp.school_class.class_name} {comp.school_class.division}".strip()
+        if div_raw
+        else f"Std {comp.school_class.class_name}".strip()
+    )
+
     payload = {
         "school_name": "Amarkor Vidyalaya",
-        "class_display": f"{comp.school_class.class_name} - {comp.school_class.division}",
+        "class_display": class_subtitle,
         "exam_name": effective_exam_name,
+        "academic_year": effective_year,
         "show_pass_fail": comp.show_pass_fail,
         "layout": layout,
         "subjects": payload_subjects,
@@ -426,7 +447,7 @@ async def export_results(
         return StreamingResponse(
             iter([buffer.getvalue()]),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f"attachment; filename=results_class{class_id}_exam{exam_type_id}.xlsx"}
+            headers={"Content-Disposition": f'attachment; filename="{export_stem}.xlsx"'}
         )
 
     # 6) Component-aware CSV export
