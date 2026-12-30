@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '../context/AuthContext';
 import { PromotionService } from '../features/promotion/services';
 import { PromotionPreview } from '../features/promotion/types';
+import { promotionApi } from '../api/promotion';
 import { toast } from 'react-hot-toast';
 import {
   ArrowUpCircle,
@@ -30,12 +31,17 @@ const Promotion: React.FC = () => {
   const [showModal, setShowModal] = useState(false);
   const [confirmText, setConfirmText] = useState('');
   const [isPromoting, setIsPromoting] = useState(false);
+  const [dryRun, setDryRun] = useState<{ graduating_students: number; graduating_results: number } | null>(null);
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const data = await PromotionService.getPromotionPreview();
+      const [data, dry] = await Promise.all([
+        PromotionService.getPromotionPreview(),
+        promotionApi.getDryRun().catch(() => null),
+      ]);
       setPreviews(data);
+      setDryRun(dry);
     } catch {
       toast.error('Failed to load student promotion data');
     } finally {
@@ -314,6 +320,14 @@ const Promotion: React.FC = () => {
               <p>
                 • <strong className="text-amber-600 dark:text-amber-400">{graduatingCount} students</strong> (Std 10) will graduate.
               </p>
+              {(graduatingCount > 0 || (dryRun && dryRun.graduating_students > 0)) && (
+                <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 font-semibold space-y-1">
+                  <div>Download the Std 10 results first</div>
+                  <div className="text-[11px] font-normal">
+                    {dryRun ? dryRun.graduating_students : graduatingCount} students and {dryRun ? dryRun.graduating_results : 0} results will be deleted
+                  </div>
+                </div>
+              )}
               <p className="text-slate-500 dark:text-slate-400 pt-1 text-[11px]">
                 Note: This updates all student classes for the new academic year.
               </p>

@@ -23,6 +23,12 @@ export interface PromotionSummaryItem {
 }
 
 export const promotionApi = {
+  // Get promotion dry-run counts for Std 10 graduation
+  getDryRun: async (): Promise<{ graduating_students: number; graduating_results: number }> => {
+    const response = await api.get('/admin/promotion/dry-run');
+    return response.data;
+  },
+
   // Get promotion preview
   getPreview: async (): Promise<PromotionPreview[]> => {
     const response = await api.get('/admin/promotion/preview');
