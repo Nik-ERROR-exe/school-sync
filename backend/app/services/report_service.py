@@ -123,6 +123,43 @@ def generate_results_pdf(results: List[Result], school_name: str = "SchoolSync A
     buffer.seek(0)
     return buffer
 
+def _format_subtitle(class_display: str, exam_name: str, academic_year: str) -> str:
+    parts = []
+    if class_display:
+        parts.append(class_display)
+    if exam_name:
+        parts.append(exam_name)
+    if academic_year:
+        parts.append(f"Academic year {academic_year}")
+    return " | ".join(parts)
+
+
+def _apply_sheet_print_setup(ws, row_sub: int) -> None:
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.page_margins.left = 0.25
+    ws.page_margins.right = 0.25
+    ws.page_margins.top = 0.4
+    ws.page_margins.bottom = 0.4
+    ws.page_margins.header = 0.2
+    ws.page_margins.footer = 0.2
+    ws.print_title_rows = f"1:{row_sub}"
+
+
+def _layout_col_width(sc: dict) -> float:
+    key = sc.get("key") or ""
+    if key == "overall:remark":
+        return 14
+    if key in ("overall:total", "overall:percentage", "overall:grade", "overall:result", "overall:rank"):
+        return 11
+    if key.endswith(":grade") or key.endswith(":avg"):
+        return 10
+    return 10
+
+
 def _write_grouped_excel_sheet(
     ws,
     payload: dict,
@@ -149,7 +186,7 @@ def _write_grouped_excel_sheet(
     groups = payload.get("groups") or []
     students = payload.get("students") or []
     show_pass_fail = bool(payload.get("show_pass_fail", True))
-    academic_year = get_current_academic_year()
+    academic_year = payload.get("academic_year") or get_current_academic_year()
 
     group_by_id = {g.get("group_id"): g for g in groups if g.get("group_id") is not None}
     scored_subjects = [s for s in subjects if s.get("kind") != "GRADE_ONLY"]
@@ -188,8 +225,7 @@ def _write_grouped_excel_sheet(
     ws.row_dimensions[1].height = 28
 
     ws.merge_cells(f"A2:{last_col_letter}2")
-    parts = [p for p in [f"Class: {class_display}" if class_display else "", exam_name, f"AY {academic_year}" if academic_year else ""] if p]
-    ws["A2"] = "  •  ".join(parts)
+    ws["A2"] = _format_subtitle(class_display, exam_name, academic_year)
     ws["A2"].font = subtitle_font
     ws["A2"].alignment = center
     ws.row_dimensions[2].height = 20
@@ -356,11 +392,12 @@ def _write_grouped_excel_sheet(
             elif idx % 2 == 1:
                 cell.fill = alt_fill
 
-    ws.column_dimensions[get_column_letter(1)].width = 10
-    ws.column_dimensions[get_column_letter(2)].width = 26
+    ws.column_dimensions[get_column_letter(1)].width = 8
+    ws.column_dimensions[get_column_letter(2)].width = 30
     for col_idx, width in comp_col_widths:
         ws.column_dimensions[get_column_letter(col_idx)].width = width
     ws.freeze_panes = f"C{row_sub + 1}"
+    _apply_sheet_print_setup(ws, row_sub)
 
 
 def _write_layout_excel_sheet(
@@ -389,7 +426,7 @@ def _write_layout_excel_sheet(
     layout = payload.get("layout") or {}
     col_groups = layout.get("column_groups") or []
     is_derived = bool(layout.get("is_derived", False))
-    academic_year = get_current_academic_year()
+    academic_year = payload.get("academic_year") or get_current_academic_year()
 
     has_member_groups = any(bool(g.get("members")) for g in col_groups)
     flat_sub_cols: list[dict] = [sc for g in col_groups for sc in (g.get("sub_columns") or [])]
@@ -405,8 +442,7 @@ def _write_layout_excel_sheet(
     ws.row_dimensions[1].height = 28
 
     ws.merge_cells(f"A2:{last_col_letter}2")
-    parts = [p for p in [f"Class: {class_display}" if class_display else "", exam_name, f"AY {academic_year}" if academic_year else ""] if p]
-    ws["A2"] = "  •  ".join(parts)
+    ws["A2"] = _format_subtitle(class_display, exam_name, academic_year)
     ws["A2"].font = subtitle_font
     ws["A2"].alignment = center
     ws.row_dimensions[2].height = 20
@@ -473,7 +509,7 @@ def _write_layout_excel_sheet(
             )
             if sc.get("is_summary"):
                 summary_col_indices.add(col)
-            col_widths.append((col, 12 if sc.get("key") == "overall:remark" else 10))
+            col_widths.append((col, _layout_col_width(sc)))
             col += 1
 
     header_rows = (row_top, row_mid, row_sub) if has_member_groups else (row_top, row_sub)
@@ -487,10 +523,14 @@ def _write_layout_excel_sheet(
     ws.row_dimensions[row_top].height = 24
     if has_member_groups:
         ws.row_dimensions[row_mid].height = 22
-    ws.row_dimensions[row_sub].height = 34
+    ws.row_dimensions[row_sub].height = 30
+
+    fail_fill = PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid")
+    fail_font = Font(name="Calibri", size=11, bold=True, color="991B1B")
 
     for idx, stu in enumerate(students):
         r = row_sub + 1 + idx
+        ws.row_dimensions[r].height = 20
         name_val = stu.get("name") or ""
         if stu.get("partial_source"):
             name_val = f"{name_val} (1 semester only)"
@@ -500,27 +540,45 @@ def _write_layout_excel_sheet(
         cells = stu.get("cells") or {}
         for c_offset, sc in enumerate(flat_sub_cols):
             c_idx = leading_cols + 1 + c_offset
-            val = cells.get(sc.get("key"))
-            if val is None:
-                ws.cell(row=r, column=c_idx, value="-" if is_derived else "")
+            key = sc.get("key") or ""
+            val = cells.get(key)
+            cell = ws.cell(row=r, column=c_idx)
+            if val is None or val == "":
+                cell.value = "-"
+            elif isinstance(val, (int, float)):
+                cell.value = val
+                if key == "overall:percentage":
+                    cell.number_format = "0.00"
+                elif float(val).is_integer():
+                    cell.number_format = "0"
             else:
-                ws.cell(row=r, column=c_idx, value=val)
+                cell.value = val
 
         for c in range(1, total_cols + 1):
             cell = ws.cell(row=r, column=c)
-            cell.font = bold_font if c in summary_col_indices else data_font
+            is_grade_or_summary = c in summary_col_indices
+            cell.font = bold_font if is_grade_or_summary else data_font
             cell.border = thin_border
             cell.alignment = left if c == 2 else center
-            if c in summary_col_indices:
+            if is_grade_or_summary:
                 cell.fill = subtotal_fill
             elif idx % 2 == 1:
                 cell.fill = alt_fill
 
-    ws.column_dimensions[get_column_letter(1)].width = 10
-    ws.column_dimensions[get_column_letter(2)].width = 28
+        for c_offset, sc in enumerate(flat_sub_cols):
+            key = sc.get("key") or ""
+            if key.endswith(":result"):
+                res_cell = ws.cell(row=r, column=leading_cols + 1 + c_offset)
+                if str(res_cell.value or "").upper() in ("FAIL", "INCOMPLETE"):
+                    res_cell.fill = fail_fill
+                    res_cell.font = fail_font
+
+    ws.column_dimensions[get_column_letter(1)].width = 8
+    ws.column_dimensions[get_column_letter(2)].width = 30
     for col_idx, width in col_widths:
         ws.column_dimensions[get_column_letter(col_idx)].width = width
     ws.freeze_panes = f"C{row_sub + 1}"
+    _apply_sheet_print_setup(ws, row_sub)
 
 
 def generate_results_excel(payload: dict) -> BytesIO:
@@ -530,32 +588,32 @@ def generate_results_excel(payload: dict) -> BytesIO:
     subjects = payload.get("subjects") or []
     students = payload.get("students") or []
 
-    academic_year = get_current_academic_year()
+    academic_year = payload.get("academic_year") or get_current_academic_year()
 
     wb = Workbook()
     ws = wb.active
     ws.title = (exam_name or "Results")[:31]
     ws.views.sheetView[0].showGridLines = True
 
-    title_font = Font(name="Calibri", size=16, bold=True, color="1A365D")
-    subtitle_font = Font(name="Calibri", size=11, italic=True, color="4A5568")
-    group_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    sub_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
-    data_font = Font(name="Calibri", size=11)
-    bold_font = Font(name="Calibri", size=11, bold=True)
+    title_font = Font(name="Calibri", size=14, bold=True, color="0F172A")
+    subtitle_font = Font(name="Calibri", size=11, italic=True, color="475569")
+    group_font = Font(name="Calibri", size=11, bold=True, color="0F172A")
+    sub_font = Font(name="Calibri", size=11, bold=True, color="0F172A")
+    data_font = Font(name="Calibri", size=11, color="0F172A")
+    bold_font = Font(name="Calibri", size=11, bold=True, color="0F172A")
 
-    group_fill = PatternFill(start_color="2B6CB0", end_color="2B6CB0", fill_type="solid")
-    sub_fill = PatternFill(start_color="5B8DC7", end_color="5B8DC7", fill_type="solid")
-    alt_fill = PatternFill(start_color="F7FAFC", end_color="F7FAFC", fill_type="solid")
-    subtotal_fill = PatternFill(start_color="EBF3FB", end_color="EBF3FB", fill_type="solid")
+    group_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+    sub_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+    alt_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    subtotal_fill = PatternFill(start_color="EFF6FF", end_color="EFF6FF", fill_type="solid")
 
     center = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    left = Alignment(horizontal="left", vertical="center")
+    left = Alignment(horizontal="left", vertical="center", wrap_text=False)
     thin_border = Border(
-        left=Side(style="thin", color="E2E8F0"),
-        right=Side(style="thin", color="E2E8F0"),
-        top=Side(style="thin", color="E2E8F0"),
-        bottom=Side(style="thin", color="E2E8F0"),
+        left=Side(style="thin", color="CBD5E1"),
+        right=Side(style="thin", color="CBD5E1"),
+        top=Side(style="thin", color="CBD5E1"),
+        bottom=Side(style="thin", color="CBD5E1"),
     )
 
     if payload.get("layout"):
@@ -623,14 +681,7 @@ def generate_results_excel(payload: dict) -> BytesIO:
     ws.row_dimensions[1].height = 28
 
     ws.merge_cells(f"A2:{last_col_letter}2")
-    parts = []
-    if class_display:
-        parts.append(f"Class: {class_display}")
-    if exam_name:
-        parts.append(exam_name)
-    if academic_year:
-        parts.append(f"AY {academic_year}")
-    ws["A2"] = "  •  ".join(parts)
+    ws["A2"] = _format_subtitle(class_display, exam_name, academic_year)
     ws["A2"].font = subtitle_font
     ws["A2"].alignment = center
     ws.row_dimensions[2].height = 20
@@ -718,8 +769,8 @@ def generate_results_excel(payload: dict) -> BytesIO:
             sub_cell.font = bold_font
             col += 1
 
-    ws.column_dimensions[get_column_letter(1)].width = 10
-    ws.column_dimensions[get_column_letter(2)].width = 26
+    ws.column_dimensions[get_column_letter(1)].width = 8
+    ws.column_dimensions[get_column_letter(2)].width = 30
     col = leading_cols + 1
     for subj in subjects:
         for _ in (subj.get("components") or []):
@@ -727,13 +778,14 @@ def generate_results_excel(payload: dict) -> BytesIO:
             col += 1
         ws.column_dimensions[get_column_letter(col)].width = 10
         col += 1
-    ws.column_dimensions[get_column_letter(trailing_start)].width = 12
-    ws.column_dimensions[get_column_letter(trailing_start + 1)].width = 10
-    ws.column_dimensions[get_column_letter(trailing_start + 2)].width = 10
+    ws.column_dimensions[get_column_letter(trailing_start)].width = 11
+    ws.column_dimensions[get_column_letter(trailing_start + 1)].width = 11
+    ws.column_dimensions[get_column_letter(trailing_start + 2)].width = 11
     if show_pass_fail:
-        ws.column_dimensions[get_column_letter(trailing_start + 3)].width = 10
+        ws.column_dimensions[get_column_letter(trailing_start + 3)].width = 11
 
     ws.freeze_panes = f"C{row_sub + 1}"
+    _apply_sheet_print_setup(ws, row_sub)
 
     buffer = BytesIO()
     wb.save(buffer)
