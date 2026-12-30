@@ -131,6 +131,7 @@ export interface ResultCellPatchPayload {
   component_code: string;
   marks_obtained: number | null;
   mark_status?: 'ENTERED' | 'ABSENT' | 'EXEMPT' | 'NOT_ENTERED';
+  academic_year?: string;
 }
 
 export interface ResultCellSubjectDTO {
@@ -390,6 +391,7 @@ export interface SchemeSubjectDTO {
   pass_percent?: number | null;
   pass_marks?: number | null;
   counts_in_pass?: boolean;
+  show_grade?: boolean;
   grade_scale_id?: number | null;
   group_id?: number | null;
   display_order: number;
@@ -476,6 +478,25 @@ export const gradingScalesApi = {
 };
 
 export const resultSchemesApi = {
+  academicYears: async (): Promise<{ current_year: string; years: string[] }> => {
+    const res = await api.get('/admin/result-schemes/academic-years');
+    return res.data;
+  },
+  rollover: async (
+    fromYear: string,
+    toYear: string
+  ): Promise<{
+    from_year: string;
+    to_year: string;
+    created: { class_name: string; source_scheme_id: number; new_scheme_id: number; version: number }[];
+    skipped: { class_name: string; source_scheme_id?: number | null; reason: string }[];
+  }> => {
+    const res = await api.post('/admin/result-schemes/rollover', {
+      from_year: fromYear,
+      to_year: toYear,
+    });
+    return res.data;
+  },
   standardSubjects: async (className: string): Promise<StandardSubjectItem[]> => {
     const res = await api.get('/admin/result-schemes/standard-subjects', {
       params: { class_name: className },
