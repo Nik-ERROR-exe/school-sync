@@ -348,6 +348,9 @@ class SchemeSubject(Base):
     counts_in_pass: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
     )
+    show_grade: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
     group_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("scheme_subject_groups.id", ondelete="SET NULL"), nullable=True
     )
