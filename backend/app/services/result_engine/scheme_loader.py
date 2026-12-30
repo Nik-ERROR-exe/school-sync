@@ -236,6 +236,7 @@ def _to_scheme_config(scheme: ResultScheme) -> SchemeConfig:
                 pass_percentage=ss.pass_percent if ss.pass_percent is not None else scheme.pass_percent,
                 pass_marks=ss.pass_marks,
                 counts_in_pass=bool(ss.counts_in_pass),
+                show_grade=bool(getattr(ss, "show_grade", True)),
                 grade_scale=subj_scale,
                 rounding_mode=rounding_mode,
                 decimal_places=scheme.percent_decimals,

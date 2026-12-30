@@ -62,6 +62,7 @@ class SubjectConfig:
     pass_percentage: Optional[Decimal] = None
     pass_marks: Optional[Decimal] = None
     counts_in_pass: bool = True
+    show_grade: bool = True
     grade_scale: Optional[GradingScaleConfig] = None
     rounding_mode: RoundingMode = RoundingMode.HALF_UP
     decimal_places: int = 2
