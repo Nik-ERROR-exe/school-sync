@@ -94,6 +94,7 @@ class SchemeSubjectInput(BaseModel):
     pass_percent: Optional[Decimal] = None
     pass_marks: Optional[Decimal] = None
     counts_in_pass: bool = True
+    show_grade: bool = True
     grade_scale_id: Optional[int] = None
     group_id: Optional[int] = None
     display_order: int = 0
@@ -306,3 +307,33 @@ class StudentSubjectEnrollmentResponse(StudentSubjectEnrollmentInput):
     id: int
 
     model_config = {"from_attributes": True}
+
+
+class AcademicYearsResponse(BaseModel):
+    current_year: str
+    years: List[str] = Field(default_factory=list)
+
+
+class RolloverRequest(BaseModel):
+    from_year: str = Field(..., min_length=4, max_length=9)
+    to_year: str = Field(..., min_length=4, max_length=9)
+
+
+class RolloverCreatedItem(BaseModel):
+    class_name: str
+    source_scheme_id: int
+    new_scheme_id: int
+    version: int
+
+
+class RolloverSkippedItem(BaseModel):
+    class_name: str
+    source_scheme_id: Optional[int] = None
+    reason: str
+
+
+class RolloverResponse(BaseModel):
+    from_year: str
+    to_year: str
+    created: List[RolloverCreatedItem] = Field(default_factory=list)
+    skipped: List[RolloverSkippedItem] = Field(default_factory=list)

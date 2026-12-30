@@ -24,6 +24,7 @@ class ResultCellPatchRequest(BaseModel):
         default="ENTERED",
         pattern="^(ENTERED|ABSENT|EXEMPT|NOT_ENTERED)$",
     )
+    academic_year: Optional[str] = Field(default=None, max_length=9)
 
 
 class ResultCellComponentOut(BaseModel):
