@@ -416,6 +416,11 @@ async def load_rulebooks(
                         else None
                     ),
                     counts_in_pass=bool(subj_spec.get("counts_in_pass", True)),
+                    show_grade=(
+                        True
+                        if subj_spec.get("kind", "SCORED") == "GRADE_ONLY"
+                        else bool(subj_spec.get("show_grade", True))
+                    ),
                     grade_scale_id=subj_scale.id if subj_scale else None,
                     group_id=grp_obj.id if grp_obj else None,
                     display_order=int(subj_spec.get("display_order", idx)),
