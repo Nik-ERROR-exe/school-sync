@@ -62,6 +62,13 @@ from datetime import datetime
 logger = logging.getLogger("uvicorn.error")
 
 
+def _academic_year_filter(acad_year: str):
+    """Filter Result rows by academic_year; NULL rows fall back to '2026-27'."""
+    if acad_year == "2026-27":
+        return or_(Result.academic_year == acad_year, Result.academic_year.is_(None))
+    return Result.academic_year == acad_year
+
+
 def roll_no_sort_key(roll_no: Optional[str], fallback_id: int = 0) -> tuple[int, int, str, int]:
     """Sort numeric roll numbers numerically, and non-numeric roll numbers safely after."""
     raw = (roll_no or "").strip()
@@ -168,6 +175,7 @@ def _build_subject_config(
             pass_percentage=scheme_subject.pass_percentage,
             pass_marks=scheme_subject.pass_marks,
             counts_in_pass=scheme_subject.counts_in_pass,
+            show_grade=scheme_subject.show_grade,
             grade_scale=(
                 scheme_subject.grade_scale
                 if scheme_subject.grade_scale is not None
@@ -506,6 +514,7 @@ async def compute_class_exam_results(
                     .where(
                         Result.student_id.in_(all_student_ids),
                         Result.exam_type_id.in_(needed_exam_type_ids),
+                        _academic_year_filter(acad_year),
                     )
                 )
             )
@@ -576,6 +585,7 @@ async def compute_class_exam_results(
                 ),
                 pass_marks=ss.pass_marks if ss else None,
                 counts_in_pass=ss.counts_in_pass if ss else True,
+                show_grade=ss.show_grade if ss else True,
                 grade_scale=(
                     ss.grade_scale
                     if ss and ss.grade_scale is not None
@@ -1161,11 +1171,6 @@ def build_class_results_layout(
             grp_summary_cols = [
                 {"key": f"grp_{gid}:total", "label": "Total", "is_editable": False, "is_summary": True},
             ]
-            if comp.show_pass_fail:
-                grp_summary_cols.extend([
-                    {"key": f"grp_{gid}:grade", "label": "Grade", "is_editable": False, "is_summary": True},
-                    {"key": f"grp_{gid}:result", "label": "Result", "is_editable": False, "is_summary": True},
-                ])
             column_groups.append({
                 "id": f"grp_{gid}",
                 "title": grp.name_en,
@@ -1192,6 +1197,13 @@ def build_class_results_layout(
                 "is_editable": False,
                 "is_summary": True,
             })
+            if comp.show_pass_fail and cfg.show_grade:
+                s_subs.append({
+                    "key": f"subj_{s.id}:grade",
+                    "label": "Grade",
+                    "is_editable": False,
+                    "is_summary": True,
+                })
             column_groups.append({
                 "id": f"subj_{s.id}",
                 "title": s.subject_name,
@@ -1513,18 +1525,19 @@ async def create_result_batch_with_components(
         s.id: s.school_class.class_name for s in students if s.school_class
     }
 
-    # 4. Existing results for the batch
+    # 4. Existing results for the batch (scoped to academic year)
+    acad_year = get_current_academic_year()
     existing_results = (await db.scalars(
         select(Result).where(
             Result.student_id.in_(student_ids),
             Result.subject_id.in_(subject_ids),
-            Result.exam_type_id.in_(exam_type_ids)
+            Result.exam_type_id.in_(exam_type_ids),
+            _academic_year_filter(acad_year),
         )
     )).all()
     existing_map = {(r.student_id, r.subject_id, r.exam_type_id): r for r in existing_results}
 
     # 5. Resolve all needed parts in bulk (ACTIVE rulebook first, legacy fallback only if none)
-    acad_year = get_current_academic_year()
     class_names = {c for c in student_class_name_map.values() if c}
     components_by_key, schemes_by_class = await resolve_exam_components_batch(
         db,
@@ -1667,7 +1680,7 @@ async def update_result_with_components(
     if not class_name:
         raise ValidationException("Student class not found for max marks lookup")
 
-    acad_year = get_current_academic_year()
+    acad_year = db_result.academic_year or get_current_academic_year()
     config_components = await resolve_exam_components(
         db, class_name, acad_year, db_result.subject_id, db_result.exam_type_id
     )
@@ -1926,7 +1939,11 @@ async def patch_result_cell(
                 "You are not assigned to teach this student's class/subject."
             )
 
-    acad_year = get_current_academic_year()
+    acad_year = (
+        data.academic_year.strip()
+        if (is_admin and getattr(data, "academic_year", None) and data.academic_year.strip())
+        else get_current_academic_year()
+    )
     config_components = await resolve_exam_components(
         db, school_class.class_name, acad_year, data.subject_id, data.exam_type_id
     )
@@ -2004,7 +2021,7 @@ async def patch_result_cell(
             Result.student_id == data.student_id,
             Result.subject_id == data.subject_id,
             Result.exam_type_id == data.exam_type_id,
-            or_(Result.academic_year == acad_year, Result.academic_year.is_(None)),
+            _academic_year_filter(acad_year),
         )
         .order_by(Result.id.desc())
         .limit(1)
