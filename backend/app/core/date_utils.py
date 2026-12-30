@@ -6,7 +6,7 @@ frontend contract stays unchanged. `start_time` is stored as a native `time` col
 and exposed as an "HH:MM" string.
 """
 
-from datetime import datetime, time as dtime
+from datetime import date, datetime, time as dtime
 from typing import Optional
 
 from app.config import settings
@@ -85,11 +85,31 @@ def format_time(value: Optional["str | dtime"]) -> Optional[str]:
     return value.strftime("%H:%M")
 
 
-def get_current_academic_year(term_start_str: Optional[str] = None) -> str:
-    """Return academic year label like '2026-27' from settings.ACADEMIC_TERM_START."""
+def get_current_academic_year(
+    term_start_str: Optional[str] = None,
+    today: Optional[date] = None,
+) -> str:
+    """Return academic year label like '2026-27'.
+
+    Uses settings.CURRENT_ACADEMIC_YEAR if configured; otherwise derives the
+    current academic year from today's date using the month and day of
+    ACADEMIC_TERM_START (default April 1).
+    """
+    override = getattr(settings, "CURRENT_ACADEMIC_YEAR", None)
+    if term_start_str is None and override and str(override).strip():
+        return str(override).strip()
+
     raw = term_start_str if term_start_str is not None else settings.ACADEMIC_TERM_START
     try:
-        term_start = datetime.strptime(raw, "%Y-%m-%d")
-        return f"{term_start.year}-{(term_start.year + 1) % 100:02d}"
+        term_start = datetime.strptime(raw, "%Y-%m-%d").date()
+        if term_start_str is not None and today is None:
+            return f"{term_start.year}-{(term_start.year + 1) % 100:02d}"
+        start_month, start_day = term_start.month, term_start.day
     except (ValueError, AttributeError, TypeError):
-        return ""
+        if term_start_str is not None and today is None:
+            return ""
+        start_month, start_day = 4, 1
+
+    ref = today or date.today()
+    start_year = ref.year if (ref.month, ref.day) >= (start_month, start_day) else ref.year - 1
+    return f"{start_year}-{(start_year + 1) % 100:02d}"

@@ -89,6 +89,7 @@ class Settings(BaseSettings):
     # Data archival: substitute assignments dated before this day are purged.
     # Format: YYYY-MM-DD (start of the current academic term).
     ACADEMIC_TERM_START: str = "2026-04-01"
+    CURRENT_ACADEMIC_YEAR: Optional[str] = None
 
     @field_validator("JWT_SECRET")
     @classmethod
